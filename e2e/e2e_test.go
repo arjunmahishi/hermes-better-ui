@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"hermes-better-ui/internal/hermes"
@@ -275,6 +276,27 @@ func TestBrowserChat(t *testing.T) {
 		chromedp.WaitVisible(`//header//button[.="other/fast"]`),
 		chromedp.Reload(),
 		chromedp.WaitVisible(`//header//button[.="other/fast"]`),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// An image and a file go up through Hermes' attach calls and come back from its transcript.
+	dir := t.TempDir()
+	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err := os.WriteFile(dir+"/dot.png", png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/notes.txt", []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lastUser := `[...document.querySelectorAll('[data-role="user"]')].at(-1)`
+	attached := chromedp.Poll[chromedp.Void](lastUser + `?.querySelector('img')?.src.startsWith('data:image/png') && ` + lastUser + `.textContent.includes('notes.txt') && !` + lastUser + `.textContent.includes('[screenshot]')`)
+	if err := chromedp.Do(ctx,
+		chromedp.SetUploadFiles(`input[type="file"]`, []string{dir + "/dot.png", dir + "/notes.txt"}),
+		chromedp.SendKeys(composer, "see attached\n"),
+		lastReply("see attached"),
+		chromedp.Reload(),
+		attached,
 	); err != nil {
 		t.Fatal(err)
 	}

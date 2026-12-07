@@ -4,6 +4,7 @@ import { mutateSession } from '@/features/sessions/store'
 import { gateway, type ConnectionState, type GatewayEvent, type ServerRequest } from '@/lib/gateway'
 import { defaultModel } from '@/lib/prefs'
 
+import { isImage, MAX_ATTACHMENT_BYTES, readDataUrl, type Attachment } from './attachments'
 import { fromTranscript, type ChatMessage } from './transcript'
 
 export type { ChatMessage, ToolCall } from './transcript'
@@ -50,7 +51,7 @@ type ChatState = {
   error: string | null
   open: (id: string | null) => void
   // onCreated runs as soon as a new session exists, before the prompt is submitted.
-  send: (opts: { sessionId: string | null; text: string; cwd?: string | null; onCreated?: (id: string) => void }) => Promise<void>
+  send: (opts: { sessionId: string | null; text: string; files?: File[]; cwd?: string | null; onCreated?: (id: string) => void }) => Promise<void>
   stop: (id: string) => Promise<void>
   // choice is one of the approval's choices (once, session, always, deny).
   approve: (id: string, requestId: string, choice: string) => void
@@ -274,8 +275,10 @@ export const useChat = create<ChatState>((set, get) => {
       patch(id, () => ({ reasoning: effort }))
     },
 
-    send: async ({ sessionId, text, cwd, onCreated }) => {
+    send: async ({ sessionId, text, files = [], cwd, onCreated }) => {
       set({ error: null })
+      const tooBig = files.find((f) => f.size > MAX_ATTACHMENT_BYTES)
+      if (tooBig) return set({ error: `${tooBig.name} is over ${MAX_ATTACHMENT_BYTES >> 20} MB` })
       try {
         let id = sessionId
         // Sessions are created on the first message, so a fresh page never leaves empty ones behind.
@@ -292,10 +295,39 @@ export const useChat = create<ChatState>((set, get) => {
           onCreated?.(chat.id)
         }
         const chatId = id
+        const runtimeId = get().chats[chatId]?.runtimeId ?? chatId
+        const shown: Attachment[] = files.map((f) => ({ kind: isImage(f) ? 'image' : 'file', name: f.name, src: isImage(f) ? URL.createObjectURL(f) : undefined }))
         patch(chatId, (c) => ({
-          messages: [...c.messages, { id: crypto.randomUUID(), role: 'user', text, reasoning: '', tools: [], streaming: false }],
+          messages: [...c.messages, { id: crypto.randomUUID(), role: 'user', text, attachments: shown, reasoning: '', tools: [], streaming: false }],
         }))
-        await gateway.request('prompt.submit', { session_id: get().chats[chatId]?.runtimeId ?? chatId, submission_id: crypto.randomUUID(), text })
+        // Uploads go to the Hermes machine first: images are queued for the turn by path, other
+        // files are staged in the session's workspace and referenced from the text.
+        const images: { path: string; mime: string }[] = []
+        const refs: string[] = []
+        for (const f of files) {
+          const dataUrl = await readDataUrl(f)
+          if (isImage(f)) {
+            const res = await gateway.request<{ attached: boolean; path?: string | null; mime: string; message?: string | null }>('image.attach_bytes', {
+              session_id: runtimeId,
+              content_base64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+              filename: f.name,
+            })
+            if (!res.attached || !res.path) throw new Error(res.message || `Hermes did not take ${f.name}`)
+            images.push({ path: res.path, mime: res.mime || f.type })
+          } else {
+            const res = await gateway.request<{ attached: boolean; ref_text: string }>('file.attach', { session_id: runtimeId, data_url: dataUrl, name: f.name })
+            if (!res.attached || !res.ref_text) throw new Error(`Hermes did not take ${f.name}`)
+            refs.push(res.ref_text)
+          }
+        }
+        // The same shape Hermes Desktop sends: file refs, a blank line, then the message.
+        const prompt = [refs.join('\n'), text].filter(Boolean).join('\n\n') || (images.length ? 'What do you see in this image?' : '')
+        await gateway.request('prompt.submit', {
+          session_id: runtimeId,
+          submission_id: crypto.randomUUID(),
+          text: prompt,
+          ...(images.length ? { attachments: images } : {}),
+        })
       } catch (err) {
         set({ error: (err as Error).message })
       }

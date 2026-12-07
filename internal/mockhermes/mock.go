@@ -41,6 +41,7 @@ type Mock struct {
 	sessions map[string]*session
 	projects []*project
 	conns    map[*conn]bool
+	files    map[string]string // path on the "Hermes machine" → data URL
 }
 
 type project struct {
@@ -96,6 +97,7 @@ func Start(opts Options) (*Mock, error) {
 		tickets:    map[string]ticket{},
 		sessions:   map[string]*session{},
 		conns:      map[*conn]bool{},
+		files:      map[string]string{},
 	}
 	// A messaging session, which the UI must leave out of its lists.
 	now := float64(time.Now().Unix())
@@ -108,6 +110,16 @@ func Start(opts Options) (*Mock, error) {
 		writeJSON(w, map[string]any{"profiles": []map[string]any{
 			{"name": "default", "path": opts.Home, "is_default": true, "model": "mock/model"},
 		}})
+	}))
+	mux.HandleFunc("GET /api/fs/read-data-url", m.withTicket(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		data, ok := m.files[r.URL.Query().Get("path")]
+		m.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"detail":"Not found"}`, http.StatusNotFound)
+			return
+		}
+		writeJSON(w, map[string]any{"dataUrl": data})
 	}))
 	m.http = &http.Server{Handler: mux}
 	go m.http.Serve(ln)
@@ -337,6 +349,10 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 		return map[string]any{"server_requests": []string{"approval", "clarify"}, "canonical_clarify_batch": true}, nil
 	case "session.interrupt":
 		return m.interrupt(p)
+	case "image.attach_bytes":
+		return m.attachImage(p)
+	case "file.attach":
+		return m.attachFile(p)
 	case "model.options":
 		if err := allowed(p, "profile", "session_id", "explicit_only", "include_unconfigured", "refresh"); err != nil {
 			return nil, err
@@ -458,7 +474,22 @@ func (m *Mock) submit(p map[string]any) (any, *rpcError) {
 	s.generation++
 	s.stop = make(chan struct{})
 	admission := randomID()
-	s.messages = append(s.messages, map[string]any{"role": "user", "content": text})
+	// As Hermes stores it: the text, a blank line, a marker per image, then a placeholder per image.
+	content, placeholders := text, ""
+	for i, a := range anySlice(p["attachments"]) {
+		att, _ := a.(map[string]any)
+		if str(att, "path") == "" || str(att, "mime") == "" {
+			m.mu.Unlock()
+			return nil, invalidParams("attachments")
+		}
+		if i == 0 {
+			content += "\n"
+		}
+		content += "\n[Image attached at: " + str(att, "path") + "]"
+		placeholders += "\n[screenshot]"
+	}
+	content += placeholders
+	s.messages = append(s.messages, map[string]any{"role": "user", "content": content})
 	s.lastActive = float64(time.Now().UnixNano()) / 1e9
 	// Auto-titling, as Hermes does after the first prompt.
 	retitle := s.title == ""
@@ -621,6 +652,44 @@ func (m *Mock) interrupt(p map[string]any) (any, *rpcError) {
 }
 
 func (m *Mock) stoppedLocked(s *session) bool { return s.stop == nil || m.stopped(s) }
+
+func anySlice(v any) []any { s, _ := v.([]any); return s }
+
+// attachImage stages image bytes "on the Hermes machine" and answers its path.
+func (m *Mock) attachImage(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "session_id", "profile", "content_base64", "data", "filename", "ext"); err != nil {
+		return nil, err
+	}
+	name, data := str(p, "filename"), str(p, "content_base64")
+	if data == "" || name == "" {
+		return nil, invalidParams("content_base64", "filename")
+	}
+	mime := "image/png"
+	if strings.HasSuffix(strings.ToLower(name), ".jpg") || strings.HasSuffix(strings.ToLower(name), ".jpeg") {
+		mime = "image/jpeg"
+	}
+	path := "/home/mock/.hermes/cache/images/" + randomID()[:8] + "-" + name
+	m.mu.Lock()
+	m.files[path] = "data:" + mime + ";base64," + data
+	m.mu.Unlock()
+	return map[string]any{"attached": true, "name": name, "path": path, "mime": mime}, nil
+}
+
+// attachFile stages a file into the session's workspace and answers the @file: reference.
+func (m *Mock) attachFile(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "session_id", "profile", "path", "data_url", "name", "staged_upload"); err != nil {
+		return nil, err
+	}
+	name, data := str(p, "name"), str(p, "data_url")
+	if !strings.HasPrefix(data, "data:") || name == "" {
+		return nil, invalidParams("data_url", "name")
+	}
+	path := "/home/mock/.hermes/attachments/" + name
+	m.mu.Lock()
+	m.files[path] = data
+	m.mu.Unlock()
+	return map[string]any{"attached": true, "name": name, "path": path, "ref_path": path, "ref_text": "@file:" + path, "uploaded": true}, nil
+}
 
 func refusal(reason string) *rpcError {
 	return &rpcError{Code: 4001, Message: reason, Data: map[string]any{"reason": reason}}

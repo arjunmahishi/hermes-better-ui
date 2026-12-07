@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { useLocation } from 'wouter'
 
-import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
   MessageScroller,
@@ -17,6 +16,7 @@ import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
 import { PromptCard } from './prompts'
 import { useChat, type ChatMessage, type Prompt } from './store'
+import { UserMessage } from './user-message'
 
 const NO_MESSAGES: ChatMessage[] = []
 const NO_PROMPTS: Prompt[] = []
@@ -60,13 +60,7 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
                 <MessageScrollerItem key={m.id} messageId={m.id}>
                   <Message align={m.role === 'user' ? 'end' : 'start'}>
                     <MessageContent>
-                      {m.role === 'user' ? (
-                        <Bubble variant="muted" data-role="user">
-                          <BubbleContent className="whitespace-pre-wrap">{m.text}</BubbleContent>
-                        </Bubble>
-                      ) : (
-                        <AssistantMessage message={m} />
-                      )}
+                      {m.role === 'user' ? <UserMessage message={m} /> : <AssistantMessage message={m} />}
                     </MessageContent>
                   </Message>
                 </MessageScrollerItem>
@@ -88,10 +82,10 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
         <Composer
           running={Boolean(chat?.running)}
           onStop={() => sessionId && void stop(sessionId)}
-          onSend={(text) => {
+          onSend={(text, files) => {
             // Sending while scrolled up jumps back to the conversation's end.
             scrollToEnd()
-            void send({ sessionId, text, cwd, onCreated: (id) => navigate(`/s/${id}`) })
+            void send({ sessionId, text, files, cwd, onCreated: (id) => navigate(`/s/${id}`) })
           }}
         />
       </div>

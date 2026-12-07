@@ -1,5 +1,7 @@
 // Maps Hermes' stored transcript (session.resume `messages`) onto the UI's chat messages.
 
+import { splitAttachments, type Attachment } from './attachments'
+
 export type ToolCall = {
   id: string
   name: string
@@ -18,6 +20,7 @@ export type ChatMessage = {
   streaming: boolean
   // The turn was interrupted before Hermes finished it.
   stopped?: boolean
+  attachments?: Attachment[]
 }
 
 type TranscriptRow = {
@@ -61,7 +64,8 @@ export function fromTranscript(rows: TranscriptRow[]): ChatMessage[] {
     const id = row.message_id ?? String(row.row_id ?? i)
     if (row.role === 'user') {
       current = null
-      out.push({ id, role: 'user', text: contentText(row.content ?? row.text), reasoning: '', tools: [], streaming: false })
+      const { text, attachments } = splitAttachments(contentText(row.content ?? row.text))
+      out.push({ id, role: 'user', text, attachments, reasoning: '', tools: [], streaming: false })
       return
     }
     if (!current) {
