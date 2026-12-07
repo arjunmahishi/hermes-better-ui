@@ -24,8 +24,9 @@ import (
 	"github.com/coder/websocket"
 )
 
-// start runs hermes-better-ui (and mockhermes, if withMock) and returns hermes-better-ui's URL and HERMES_HOME.
-func start(t *testing.T, withMock bool) (string, string) {
+// start runs hermes-better-ui (and mockhermes, if withMock) and returns hermes-better-ui's URL,
+// HERMES_HOME and the mock.
+func start(t *testing.T, withMock bool) (string, string, *mockhermes.Mock) {
 	t.Helper()
 	// Unix socket paths are capped at ~104 bytes on macOS; t.TempDir() can exceed it.
 	home, err := os.MkdirTemp("/tmp", "hermes-better-ui-e2e-")
@@ -33,21 +34,23 @@ func start(t *testing.T, withMock bool) (string, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
+	var m *mockhermes.Mock
 	if withMock {
-		startMock(t, home)
+		m = startMock(t, home)
 	}
 	srv := httptest.NewServer(server.New(hermes.Control{Home: home}, web.Dist()))
 	t.Cleanup(srv.Close)
-	return srv.URL, home
+	return srv.URL, home, m
 }
 
-func startMock(t *testing.T, home string) {
+func startMock(t *testing.T, home string) *mockhermes.Mock {
 	t.Helper()
 	m, err := mockhermes.Start(mockhermes.Options{Home: home, Delay: 2 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(m.Close)
+	return m
 }
 
 type frame struct {
@@ -102,7 +105,7 @@ func (c *rpc) call(ctx context.Context, method string, params map[string]any) js
 }
 
 func TestChatOverSocket(t *testing.T) {
-	url, _ := start(t, true)
+	url, _, _ := start(t, true)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/api/ws", nil)
@@ -153,7 +156,7 @@ func TestChatOverSocket(t *testing.T) {
 }
 
 func TestHTTPPassthrough(t *testing.T) {
-	url, _ := start(t, true)
+	url, _, _ := start(t, true)
 	// Two requests: each must carry its own fresh one-use ticket.
 	for range 2 {
 		resp, err := http.Get(url + "/api/profiles")
@@ -169,7 +172,7 @@ func TestHTTPPassthrough(t *testing.T) {
 }
 
 func TestHermesUnavailable(t *testing.T) {
-	url, _ := start(t, false)
+	url, _, _ := start(t, false)
 	resp, err := http.Get(url + "/api/profiles")
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +195,7 @@ func TestHermesUnavailable(t *testing.T) {
 }
 
 func TestBrowserChat(t *testing.T) {
-	url, _ := start(t, true)
+	url, _, mock := start(t, true)
 	ctx := browserChat(t, url, nil)
 	const prompt = "hello from the browser"
 
@@ -300,11 +303,31 @@ func TestBrowserChat(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+
+	// A dropped connection mid-reply: the page reconnects and replays what it missed, so the reply
+	// keeps its trace and ends complete.
+	const slow = "a " + mockhermes.WordSlow + " one"
+	if err := chromedp.Do(ctx,
+		chromedp.SendKeys(composer, slow+"\n"),
+		lastReply("and on and on"),
+		chromedp.Func(func(context.Context, *chromedp.Target) error { mock.DropConnections(); return nil }),
+		lastReply(mockhermes.Reply(slow)),
+		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].at(-1).textContent.includes("2 steps")`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	final, err := chromedp.Run(ctx, chromedp.Evaluate[string](`[...document.querySelectorAll('[data-role="reply"]')].at(-1)?.textContent ?? ""`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := mockhermes.SlowPrefix + mockhermes.Reply(slow); strings.TrimSpace(final) != strings.TrimSpace(want) {
+		t.Fatalf("reply after reconnect = %q, want %q", final, want)
+	}
 }
 
 // The page loads while Hermes is down; a message sent then is delivered once Hermes is up.
 func TestBrowserSendsBeforeHermesIsUp(t *testing.T) {
-	url, home := start(t, false)
+	url, home, _ := start(t, false)
 	browserChat(t, url, func() { startMock(t, home) })
 }
 

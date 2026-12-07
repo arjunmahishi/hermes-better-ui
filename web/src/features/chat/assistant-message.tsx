@@ -36,11 +36,13 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
     <div className="flex min-w-0 flex-col gap-2" data-role="assistant">
       <Trace message={message} />
       {message.text && (
-        <Suspense fallback={<p className="text-sm leading-relaxed whitespace-pre-wrap">{message.text}</p>}>
-          <Streamdown className="text-sm leading-relaxed" isAnimating={message.streaming}>
-            {message.text}
-          </Streamdown>
-        </Suspense>
+        <div data-role="reply">
+          <Suspense fallback={<p className="text-sm leading-relaxed whitespace-pre-wrap">{message.text}</p>}>
+            <Streamdown className="text-sm leading-relaxed" isAnimating={message.streaming}>
+              {message.text}
+            </Streamdown>
+          </Suspense>
+        </div>
       )}
       {message.stopped && <p className="text-xs text-muted-foreground">Stopped</p>}
     </div>

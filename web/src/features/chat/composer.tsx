@@ -6,6 +6,9 @@ import { cn } from '@/lib/utils'
 
 import { isImage } from './attachments'
 
+// On touch keyboards Enter adds a line, as in other chat apps; the button sends.
+const touch = window.matchMedia('(pointer: coarse)').matches
+
 type Props = {
   // While Hermes is replying, typing is allowed but sending is not; Stop interrupts the turn.
   running: boolean
@@ -36,7 +39,7 @@ export function Composer({ running, onSend, onStop }: Props) {
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
       e.preventDefault()
       submit()
     }

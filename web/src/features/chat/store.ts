@@ -29,6 +29,9 @@ export type Chat = {
   provider: string
   reasoning: string
   prompts: Prompt[]
+  // The last event applied, so a reconnect can ask Hermes for only what it missed.
+  seq: number
+  epoch: string
   // False until a session.resume has filled in the transcript.
   loaded: boolean
 }
@@ -39,6 +42,8 @@ type Snapshot = {
   messages: Parameters<typeof fromTranscript>[0]
   running: boolean
   execution_generation: number
+  last_sequence: number
+  replay_epoch: string
   info?: { title?: string | null; model?: string | null; provider?: string | null; reasoning_effort?: string | null }
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
 }
@@ -79,9 +84,13 @@ function fromSnapshot(snap: Snapshot, fallbackTitle = ''): Chat {
     provider: snap.info?.provider ?? '',
     reasoning: snap.info?.reasoning_effort ?? '',
     prompts: [],
+    seq: snap.last_sequence ?? 0,
+    epoch: snap.replay_epoch ?? '',
     loaded: true,
   }
 }
+
+type Replay = { events: GatewayEvent[]; snapshot_required?: boolean; truncated?: boolean }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
@@ -123,13 +132,37 @@ export const useChat = create<ChatState>((set, get) => {
       return { messages }
     })
 
+  // Live events for a chat whose missed events are being replayed wait here, so they apply in order.
+  const held = new Map<string, GatewayEvent[]>()
+
+  // Loads a chat from Hermes. After a reconnect mid-turn, the chat keeps what it already showed and
+  // takes only the events it missed, so the reply streaming in isn't blanked; anything else (or a
+  // replay Hermes can't serve) takes the snapshot.
   const resume = async (id: string) => {
+    const before = get().chats[id]
     try {
+      if (before?.running) held.set(id, [])
       const snap = await gateway.request<Snapshot>('session.resume', { session_id: id })
-      set((s) => ({ chats: { ...s.chats, [id]: { ...fromSnapshot(snap, s.chats[id]?.title), id } } }))
+      let replayed: GatewayEvent[] | null = null
+      if (before?.running && snap.running && before.epoch === snap.replay_epoch) {
+        const r = await gateway
+          .request<Replay>('session.events.since', { session_id: snap.session_id, last_seen: before.seq, replay_epoch: before.epoch })
+          .catch(() => null)
+        if (r && !r.snapshot_required && !r.truncated) replayed = r.events
+      }
+      const live = held.get(id) ?? []
+      held.delete(id)
+      if (replayed) {
+        patch(id, () => ({ loaded: true, running: true, generation: snap.execution_generation, runtimeId: snap.session_id }))
+        for (const e of [...replayed, ...live]) onEvent(e)
+      } else {
+        set((s) => ({ chats: { ...s.chats, [id]: { ...fromSnapshot(snap, s.chats[id]?.title), id } } }))
+        for (const e of live) onEvent(e)
+      }
       // Questions still waiting from before (another tab, a dropped socket) come back here.
       for (const r of snap.open_requests ?? []) gateway.deliver({ ...r, params: { session_id: snap.session_id, ...r.params } })
     } catch (err) {
+      held.delete(id)
       set({ error: (err as Error).message })
     }
   }
@@ -139,6 +172,13 @@ export const useChat = create<ChatState>((set, get) => {
     const chat = Object.values(get().chats).find((c) => c.runtimeId === e.session_id)
     if (!chat) return
     const id = chat.id
+    const waiting = held.get(id)
+    if (waiting) return void waiting.push(e)
+    if (typeof e.seq === 'number') {
+      // Already applied (a replay overlapping live events); a new epoch restarts the numbering.
+      if (e.replay_epoch === chat.epoch && e.seq <= chat.seq) return
+      patch(id, () => ({ seq: e.seq, epoch: e.replay_epoch ?? chat.epoch }))
+    }
     const p = e.payload ?? {}
     if (typeof e.execution_generation === 'number') patch(id, () => ({ generation: e.execution_generation }))
     switch (e.type) {

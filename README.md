@@ -6,6 +6,21 @@ It runs on the same machine as Hermes, as the same user, and needs no login: it 
 tickets from the gateway's local control socket, as Hermes Desktop does. Put your own access
 control (e.g. Cloudflare Zero Trust) in front of it.
 
+## What it does
+
+- Chats with your Hermes agent: replies stream in, with tool calls and reasoning folded into one
+  collapsed trace per reply.
+- Sessions in a sidebar, grouped by Hermes project (Inbox for the rest); each has its own URL.
+  Rename, archive, delete and move from the header menu or the palette.
+- Projects: a chat started in one runs in the project's folder on the Hermes machine.
+- Approvals and clarifying questions are answered inline; Stop interrupts a reply.
+- ⌘K (Ctrl+K) palette: go to any chat, switch the chat's model or reasoning effort, set the default
+  model for new chats, and the session commands.
+- Images and files: attach, paste or drop them; they show in the transcript.
+- Reconnects on its own, catching up on what it missed mid-reply. Works on a phone.
+
+Discord sessions are left out of the lists; Discord stays their client.
+
 ## Run
 
 ```sh

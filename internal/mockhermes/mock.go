@@ -69,7 +69,8 @@ type session struct {
 	revision    int
 	running     bool
 	replayEpoch string
-	stop        chan struct{} // closed by session.interrupt during a turn
+	stop        chan struct{}    // closed by session.interrupt during a turn
+	events      []map[string]any // replay ring: every event's params, oldest first
 	model       string
 	provider    string
 	reasoning   string
@@ -349,6 +350,8 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 		return map[string]any{"server_requests": []string{"approval", "clarify"}, "canonical_clarify_batch": true}, nil
 	case "session.interrupt":
 		return m.interrupt(p)
+	case "session.events.since":
+		return m.eventsSince(p)
 	case "image.attach_bytes":
 		return m.attachImage(p)
 	case "file.attach":
@@ -525,6 +528,9 @@ const (
 	WordSlow    = "slow"
 )
 
+// SlowPrefix starts a slow reply, streamed over about two seconds.
+var SlowPrefix = strings.Repeat("and on ", 20)
+
 // runTurn streams one scripted turn with the frame sequence a real gateway sends.
 func (m *Mock) runTurn(s *session, admission, prompt string) {
 	reply := Reply(prompt)
@@ -561,7 +567,7 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	m.emit(s, admission, "message.delta", map[string]any{"text": nil}) // segment boundary
 	pause := time.Duration(0)
 	if strings.Contains(prompt, WordSlow) {
-		reply, pause = strings.Repeat("and on ", 100)+reply, 100*time.Millisecond
+		reply, pause = SlowPrefix+reply, 50*time.Millisecond
 	}
 	streamed, status := "", "complete"
 	for _, w := range strings.SplitAfter(reply, " ") {
@@ -652,6 +658,48 @@ func (m *Mock) interrupt(p map[string]any) (any, *rpcError) {
 }
 
 func (m *Mock) stoppedLocked(s *session) bool { return s.stop == nil || m.stopped(s) }
+
+// Hermes keeps a bounded ring of each session's events for replay.
+const replayRing = 512
+
+func (m *Mock) eventsSince(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "session_id", "last_sequence", "last_seen", "replay_epoch"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[str(p, "session_id")]
+	if !ok {
+		return nil, &rpcError{Code: 4004, Message: "not_found", Data: map[string]any{"reason": "not_found"}}
+	}
+	last, _ := p["last_seen"].(float64)
+	if v, ok := p["last_sequence"].(float64); ok {
+		last = v
+	}
+	out := []map[string]any{}
+	truncated := len(s.events) > 0 && s.events[0]["seq"].(int) > int(last)+1
+	for _, e := range s.events {
+		if e["seq"].(int) > int(last) {
+			out = append(out, e)
+		}
+	}
+	epochOK := str(p, "replay_epoch") == "" || str(p, "replay_epoch") == s.replayEpoch
+	return map[string]any{"events": out, "latest_seq": s.seq, "last_sequence": s.seq, "epoch": s.replayEpoch,
+		"replay_epoch": s.replayEpoch, "truncated": truncated, "snapshot_required": !epochOK || truncated, "count": len(out)}, nil
+}
+
+// DropConnections closes every client socket, as a network blip would.
+func (m *Mock) DropConnections() {
+	m.mu.Lock()
+	conns := make([]*conn, 0, len(m.conns))
+	for c := range m.conns {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		c.ws.Close(websocket.StatusGoingAway, "dropped")
+	}
+}
 
 func anySlice(v any) []any { s, _ := v.([]any); return s }
 
@@ -934,6 +982,10 @@ func (m *Mock) emit(s *session, admission, typ string, payload map[string]any) {
 		"seq": s.seq, "replay_epoch": s.replayEpoch, "execution_generation": s.generation,
 		"admission_id": admission, "authority_epoch": 1,
 	})
+	s.events = append(s.events, frame["params"].(map[string]any))
+	if len(s.events) > replayRing {
+		s.events = s.events[len(s.events)-replayRing:]
+	}
 	subs := make([]*conn, 0, len(s.subs))
 	for c := range s.subs {
 		subs = append(subs, c)

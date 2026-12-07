@@ -12,6 +12,8 @@ import {
   useMessageScroller,
 } from '@/components/ui/message-scroller'
 
+import { modKey } from '@/features/palette/palette'
+
 import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
 import { PromptCard } from './prompts'
@@ -56,6 +58,12 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 py-4">
               {loading && messages.length === 0 && <p className="text-sm text-muted-foreground">Loading…</p>}
+              {sessionId === null && messages.length === 0 && (
+                <div className="m-auto flex flex-col items-center gap-1 text-center">
+                  <p className="text-lg font-medium">What should Hermes do?</p>
+                  <p className="text-sm text-muted-foreground">{cwd ? <>This chat runs in <span className="font-mono">{cwd}</span></> : <>{modKey}K finds chats and commands</>}</p>
+                </div>
+              )}
               {messages.map((m) => (
                 <MessageScrollerItem key={m.id} messageId={m.id}>
                   <Message align={m.role === 'user' ? 'end' : 'start'}>
