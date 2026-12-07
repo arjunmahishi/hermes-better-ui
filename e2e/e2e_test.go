@@ -206,7 +206,10 @@ func TestBrowserChat(t *testing.T) {
 	const prompt = "hello from the browser"
 
 	// The new session gets a URL and a sidebar entry under Hermes' title; sessions from other sources are shown too.
+	const inbox = `nav section[aria-label="Inbox"] button`
 	if err := chromedp.Do(ctx,
+		chromedp.WaitVisible(inbox+`[aria-expanded="false"]`),
+		chromedp.Click(inbox),
 		chromedp.Poll[chromedp.Void](`document.querySelector('nav [data-session-id]')?.textContent === `+jsString(mockhermes.Title(prompt))),
 		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
 	); err != nil {
@@ -230,6 +233,7 @@ func TestBrowserChat(t *testing.T) {
 	// Reloading the session's URL restores its transcript from Hermes.
 	if err := chromedp.Do(ctx,
 		chromedp.Reload(),
+		chromedp.WaitVisible(inbox+`[aria-expanded="false"]`),
 		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].some(e => e.textContent.includes(`+jsString(mockhermes.Reply(prompt))+`) && e.textContent.includes("2 steps"))`),
 		chromedp.WaitVisible(`[data-role="user"]`),
 		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
@@ -247,6 +251,8 @@ func TestBrowserChat(t *testing.T) {
 		chromedp.Click(`//button[contains(., "New category")]`),
 		chromedp.SendKeys(`//label[contains(., "Name")]//input`, "Travel\n"),
 		chromedp.Poll[chromedp.Void](`location.pathname.startsWith(`+jsString(base+"/c/")+`)`),
+		chromedp.WaitNotPresent(`[role="dialog"]`),
+		chromedp.Click(`//section[@aria-label="Travel"]//button[@aria-expanded="false" and .="Travel"]`),
 		chromedp.SendKeys(`textarea[aria-label="Message"]`, categoryPrompt+"\n"),
 		chromedp.Poll[chromedp.Void](`document.querySelector('section[aria-label="Travel"] [data-session-id]')?.textContent === `+jsString(mockhermes.Title(categoryPrompt))),
 	); err != nil {
@@ -266,8 +272,10 @@ func TestBrowserChat(t *testing.T) {
 	if err := chromedp.Do(ctx,
 		lastReply(mockhermes.Reply(categoryPrompt)),
 		chromedp.SendKeys(composer, "please "+mockhermes.WordApprove+" this\n"),
+		chromedp.WaitVisible(`[data-role="assistant"] > details[open] [aria-label="Running"]`),
 		press(`//*[@aria-label="Approval needed"]//button[.="Deny"]`),
 		lastReply("Approval: deny"),
+		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"] > details')].at(-1)?.open === false`),
 		chromedp.SendKeys(composer, "now "+mockhermes.WordClarify+"\n"),
 		press(`//*[@aria-label="Hermes has a question"]//button[.="blue"]`),
 		press(`//*[@aria-label="Hermes has a question"]//button[.="Answer"]`),

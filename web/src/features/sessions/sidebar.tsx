@@ -58,13 +58,10 @@ const INITIAL_VISIBLE = 5
 const PAGE_STEP = 10
 
 function CategorySection({ category, sessions, onNavigate }: { category: Category; sessions: SessionRow[]; onNavigate?: () => void }) {
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(true)
   const [limit, setLimit] = useState(INITIAL_VISIBLE)
   const [, activeParams] = useRoute<{ id: string }>('/s/:id')
   const activeIdx = activeParams?.id ? sessions.findIndex((s) => s.id === activeParams.id) : -1
-  useEffect(() => {
-    if (activeIdx >= 0) setCollapsed(false)
-  }, [activeIdx])
   const shownCount = Math.max(limit, activeIdx + 1)
   const visible = sessions.slice(0, shownCount)
   const remaining = sessions.length - visible.length

@@ -92,12 +92,12 @@ function ToolRow({ tool }: { tool: ToolCall }) {
   )
 }
 
-// Reasoning and tool calls share one collapsed trace above the reply.
+// Reasoning and tool calls share one trace that opens while the reply streams.
 function Trace({ message }: { message: ChatMessage }) {
   const steps = message.tools.length + (message.reasoning ? 1 : 0)
   if (steps === 0) return null
   return (
-    <details className="group/trace text-xs text-muted-foreground">
+    <details open={message.streaming} className="group/trace text-xs text-muted-foreground">
       <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-foreground">
         <ChevronRightIcon className="size-3.5 transition-transform group-open/trace:rotate-90" />
         {message.streaming ? 'Working…' : `${steps} step${steps === 1 ? '' : 's'}`}
