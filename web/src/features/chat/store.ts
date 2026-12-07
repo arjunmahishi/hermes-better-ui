@@ -25,6 +25,7 @@ export type Chat = {
   messages: ChatMessage[]
   running: boolean
   generation: number
+  contextPercent?: number
   model: string
   provider: string
   reasoning: string
@@ -44,7 +45,7 @@ type Snapshot = {
   execution_generation: number
   last_sequence: number
   replay_epoch: string
-  info?: { title?: string | null; model?: string | null; provider?: string | null; reasoning_effort?: string | null }
+  info?: { title?: string | null; model?: string | null; provider?: string | null; reasoning_effort?: string | null; usage?: unknown }
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
 }
 
@@ -69,6 +70,14 @@ type ChatState = {
 
 const emptyAssistant = (id: string): ChatMessage => ({ id, role: 'assistant', text: '', reasoning: '', tools: [], streaming: true })
 
+function readContextPercent(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== 'object') return
+  const { context_used: used, context_max: max } = usage as Record<string, unknown>
+  if (typeof used === 'number' && used >= 0 && typeof max === 'number' && max > 0) {
+    return Math.round((used / max) * 100)
+  }
+}
+
 function fromSnapshot(snap: Snapshot, fallbackTitle = ''): Chat {
   const messages = fromTranscript(snap.messages ?? [])
   // A turn in flight shows as a streaming reply that the next events fill in.
@@ -80,6 +89,7 @@ function fromSnapshot(snap: Snapshot, fallbackTitle = ''): Chat {
     messages,
     running: snap.running,
     generation: snap.execution_generation,
+    contextPercent: readContextPercent(snap.info?.usage),
     model: snap.info?.model ?? '',
     provider: snap.info?.provider ?? '',
     reasoning: snap.info?.reasoning_effort ?? '',
@@ -180,6 +190,8 @@ export const useChat = create<ChatState>((set, get) => {
       patch(id, () => ({ seq: e.seq, epoch: e.replay_epoch ?? chat.epoch }))
     }
     const p = e.payload ?? {}
+    const contextPercent = readContextPercent(p.usage)
+    if (contextPercent !== undefined) patch(id, () => ({ contextPercent }))
     if (typeof e.execution_generation === 'number') patch(id, () => ({ generation: e.execution_generation }))
     switch (e.type) {
       case 'message.start':
@@ -306,7 +318,7 @@ export const useChat = create<ChatState>((set, get) => {
       if (res.status === 'confirmation_required' && res.confirm) {
         return { confirm: res.confirm, message: res.message || res.note || `Switching to ${model} needs confirming.` }
       }
-      patch(id, () => ({ model, provider }))
+      patch(id, () => ({ model, provider, contextPercent: undefined }))
       return null
     },
 

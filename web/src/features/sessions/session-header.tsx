@@ -27,6 +27,7 @@ export function SessionHeader({ sessionId, projectId, onToggleSidebar, onOpenPal
   const project = useSessions((s) => s.projects.find((p) => p.id === (row?.projectId ?? projectId)))
   const chatTitle = useChat((s) => (sessionId ? s.chats[sessionId]?.title : undefined))
   const model = useChat((s) => (sessionId ? s.chats[sessionId]?.model : undefined))
+  const contextPercent = useChat((s) => (sessionId ? s.chats[sessionId]?.contextPercent : undefined))
   const title = sessionId ? row?.title || chatTitle || 'Untitled' : 'New chat'
   const [renaming, setRenaming] = useState(false)
 
@@ -49,6 +50,20 @@ export function SessionHeader({ sessionId, projectId, onToggleSidebar, onOpenPal
         <button type="button" onClick={onOpenPalette} className="hidden max-w-48 truncate text-xs text-muted-foreground hover:text-foreground sm:block" title="Switch model">
           {model}
         </button>
+      )}
+      {contextPercent !== undefined && (
+        <span
+          role="img"
+          aria-label={`Context window used: ${contextPercent}%`}
+          title={`Context window used: ${contextPercent}%`}
+          className="relative grid size-8 shrink-0 place-items-center text-[9px] font-medium tabular-nums text-muted-foreground"
+        >
+          <svg viewBox="0 0 32 32" className="absolute inset-0 size-full -rotate-90" aria-hidden="true" fill="none" strokeWidth="2">
+            <circle cx="16" cy="16" r="14" className="stroke-border" />
+            <circle cx="16" cy="16" r="14" pathLength="100" stroke="currentColor" strokeDasharray={`${Math.min(contextPercent, 100)} 100`} />
+          </svg>
+          {contextPercent}%
+        </span>
       )}
       <Button variant="ghost" size="sm" onClick={onOpenPalette} aria-label="Open command palette" className="text-muted-foreground">
         <SearchIcon />

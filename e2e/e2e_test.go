@@ -208,6 +208,7 @@ func TestBrowserChat(t *testing.T) {
 	// The new session gets a URL and a sidebar entry under Hermes' title; Discord sessions stay out.
 	if err := chromedp.Do(ctx,
 		chromedp.Poll[chromedp.Void](`document.querySelector('nav [data-session-id]')?.textContent === `+jsString(mockhermes.Title(prompt))),
+		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +232,7 @@ func TestBrowserChat(t *testing.T) {
 		chromedp.Reload(),
 		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].some(e => e.textContent.includes(`+jsString(mockhermes.Reply(prompt))+`) && e.textContent.includes("2 steps"))`),
 		chromedp.WaitVisible(`[data-role="user"]`),
+		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +270,7 @@ func TestBrowserChat(t *testing.T) {
 		press(`//*[@aria-label="Hermes has a question"]//button[.="Answer"]`),
 		lastReply("You picked: blue"),
 		chromedp.SendKeys(composer, "be "+mockhermes.WordSlow+"\n"),
+		chromedp.WaitVisible(`[aria-label="Context window used: 70%"]`),
 		press(`//button[.="Stop"]`),
 		lastReply("Stopped"),
 		chromedp.WaitVisible(`//button[.="Send"]`),

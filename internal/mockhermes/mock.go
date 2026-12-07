@@ -64,6 +64,7 @@ type session struct {
 	started     float64
 	lastActive  float64
 	messages    []map[string]any
+	contextUsed int
 	seq         int
 	generation  int
 	revision    int
@@ -451,7 +452,7 @@ func (s *session) snapshot() map[string]any {
 		"message_count": len(s.messages), "running": s.running, "replay_epoch": s.replayEpoch,
 		"last_sequence": s.seq, "execution_generation": s.generation, "revision": s.revision,
 		"pending": []any{}, "prompts": []any{}, "open_requests": []any{},
-		"info": map[string]any{"title": s.title, "cwd": s.cwd, "model": s.model, "provider": s.provider, "reasoning_effort": s.reasoning, "source": s.source},
+		"info": map[string]any{"title": s.title, "cwd": s.cwd, "model": s.model, "provider": s.provider, "reasoning_effort": s.reasoning, "source": s.source, "usage": contextUsage(s.contextUsed)},
 	}
 }
 
@@ -531,6 +532,10 @@ const (
 // SlowPrefix starts a slow reply, streamed over about two seconds.
 var SlowPrefix = strings.Repeat("and on ", 20)
 
+func contextUsage(used int) map[string]any {
+	return map[string]any{"context_used": used, "context_max": 1000}
+}
+
 // runTurn streams one scripted turn with the frame sequence a real gateway sends.
 func (m *Mock) runTurn(s *session, admission, prompt string) {
 	reply := Reply(prompt)
@@ -539,6 +544,7 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	result, isErr := `{"output": "mock\n", "exit_code": 0}`, false
 	m.emit(s, admission, "session.info", map[string]any{"running": true, "execution_generation": s.generation})
 	m.emit(s, admission, "message.start", map[string]any{})
+	m.emit(s, admission, "session.usage", map[string]any{"usage": contextUsage(s.contextUsed + 100)})
 	for _, w := range strings.SplitAfter(reasoning, " ") {
 		m.emit(s, admission, "reasoning.delta", map[string]any{"text": w})
 	}
@@ -581,6 +587,8 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	}
 	m.mu.Lock()
 	s.running = false
+	s.contextUsed += 200
+	usage := contextUsage(s.contextUsed)
 	// Stored transcript rows, in the shape a real session.resume returns.
 	s.messages = append(s.messages,
 		map[string]any{"role": "assistant", "content": "", "reasoning": reasoning, "tool_calls": []map[string]any{
@@ -592,7 +600,7 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	m.mu.Unlock()
 	m.emit(s, admission, "message.complete", map[string]any{
 		"text": streamed, "content": streamed, "admission_id": admission, "outcome": "completed",
-		"status": status, "reasoning": reasoning,
+		"status": status, "reasoning": reasoning, "usage": usage,
 	})
 	m.emit(s, admission, "session.info", map[string]any{"running": false, "execution_generation": s.generation})
 }

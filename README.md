@@ -19,8 +19,6 @@ control (e.g. Cloudflare Zero Trust) in front of it.
 - Images and files: attach, paste or drop them; they show in the transcript.
 - Reconnects on its own, catching up on what it missed mid-reply. Works on a phone.
 
-Discord sessions are left out of the lists; Discord stays their client.
-
 ## Run
 
 ```sh
