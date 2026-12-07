@@ -1,0 +1,140 @@
+import { ArchiveIcon, EllipsisIcon, PanelLeftIcon, PencilIcon, Trash2Icon } from 'lucide-react'
+import { useState } from 'react'
+import { useLocation } from 'wouter'
+
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useChat } from '@/features/chat/store'
+
+import { useSessions } from './store'
+
+type Props = { sessionId: string | null; projectId?: string; onToggleSidebar: () => void }
+
+export function SessionHeader({ sessionId, projectId, onToggleSidebar }: Props) {
+  const row = useSessions((s) => s.sessions.find((r) => r.id === sessionId))
+  const project = useSessions((s) => s.projects.find((p) => p.id === (row?.projectId ?? projectId)))
+  const chatTitle = useChat((s) => (sessionId ? s.chats[sessionId]?.title : undefined))
+  const title = sessionId ? row?.title || chatTitle || 'Untitled' : 'New chat'
+  const [renaming, setRenaming] = useState(false)
+
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
+      <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onToggleSidebar} aria-label="Show sessions">
+        <PanelLeftIcon />
+      </Button>
+      <div className="flex min-w-0 flex-1 items-baseline gap-2">
+        {project && !project.isInbox && <span className="shrink-0 text-xs text-muted-foreground">{project.name} /</span>}
+        {renaming && sessionId ? (
+          <RenameInput sessionId={sessionId} initial={title} onDone={() => setRenaming(false)} />
+        ) : (
+          <h1 className="truncate text-sm font-medium" data-testid="session-title">
+            {title}
+          </h1>
+        )}
+      </div>
+      {sessionId && <SessionMenu sessionId={sessionId} onRename={() => setRenaming(true)} />}
+    </header>
+  )
+}
+
+function RenameInput({ sessionId, initial, onDone }: { sessionId: string; initial: string; onDone: () => void }) {
+  const rename = useSessions((s) => s.rename)
+  const [value, setValue] = useState(initial)
+  const [error, setError] = useState<string | null>(null)
+
+  const commit = async () => {
+    const title = value.trim()
+    if (!title || title === initial) return onDone()
+    try {
+      await rename(sessionId, title)
+      onDone()
+    } catch (err) {
+      setError((err as Error).message)
+    }
+  }
+
+  return (
+    <form
+      className="flex min-w-0 flex-1 items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void commit()
+      }}
+    >
+      <input
+        aria-label="Session title"
+        autoFocus
+        className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => e.key === 'Escape' && onDone()}
+      />
+      {error && <span className="text-xs text-destructive">{error}</span>}
+    </form>
+  )
+}
+
+function SessionMenu({ sessionId, onRename }: { sessionId: string; onRename: () => void }) {
+  const archive = useSessions((s) => s.archive)
+  const remove = useSessions((s) => s.remove)
+  const [, navigate] = useLocation()
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const run = async (action: () => Promise<void>) => {
+    setError(null)
+    try {
+      await action()
+      navigate('/')
+    } catch (err) {
+      setError((err as Error).message)
+    }
+  }
+
+  return (
+    <>
+      {error && <span className="text-xs text-destructive">{error}</span>}
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Session actions" />}>
+          <EllipsisIcon />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-40">
+          <DropdownMenuItem onClick={onRename}>
+            <PencilIcon /> Rename
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void run(() => archive(sessionId))}>
+            <ArchiveIcon /> Archive
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
+            <Trash2Icon /> Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Delete this chat?</DialogTitle>
+            <DialogDescription>Hermes deletes the session and its transcript. This can't be undone.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setConfirmDelete(false)
+                void run(() => remove(sessionId))
+              }}
+            >
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

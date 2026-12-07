@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -40,6 +39,14 @@ type Mock struct {
 	mu       sync.Mutex
 	tickets  map[string]ticket
 	sessions map[string]*session
+	projects []*project
+	conns    map[*conn]bool
+}
+
+type project struct {
+	ID, Slug, Name, Path string
+	Archived             bool
+	Created              int64
 }
 
 type ticket struct {
@@ -51,12 +58,18 @@ type session struct {
 	id          string
 	title       string
 	cwd         string
+	source      string
+	archived    bool
+	started     float64
+	lastActive  float64
 	messages    []map[string]any
 	seq         int
 	generation  int
 	revision    int
 	running     bool
 	replayEpoch string
+	model       string
+	reasoning   string
 	subs        map[*conn]bool
 }
 
@@ -80,7 +93,13 @@ func Start(opts Options) (*Mock, error) {
 		origin:     "http://" + ln.Addr().String(),
 		tickets:    map[string]ticket{},
 		sessions:   map[string]*session{},
+		conns:      map[*conn]bool{},
 	}
+	// A messaging session, which the UI must leave out of its lists.
+	now := float64(time.Now().Unix())
+	m.sessions["discord-1"] = &session{id: "discord-1", title: "From Discord", source: "discord",
+		started: now - 60, lastActive: now - 60, replayEpoch: randomID(), subs: map[*conn]bool{},
+		messages: []map[string]any{{"role": "user", "content": "hi from discord"}}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ws", m.serveSocket)
 	mux.HandleFunc("GET /api/profiles", m.withTicket(func(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +239,9 @@ func (m *Mock) serveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(64 << 20)
 	c := &conn{ws: ws}
+	m.mu.Lock()
+	m.conns[c] = true
+	m.mu.Unlock()
 	defer m.unsubscribe(c)
 	c.send(event("gateway.ready", "", map[string]any{
 		"skin": map[string]any{"name": "default"}, "replay_epoch": m.instanceID,
@@ -251,8 +273,22 @@ func (m *Mock) serveSocket(w http.ResponseWriter, r *http.Request) {
 func (m *Mock) unsubscribe(c *conn) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	delete(m.conns, c)
 	for _, s := range m.sessions {
 		delete(s.subs, c)
+	}
+}
+
+// broadcast sends an unscoped event (sessions.changed, projects.changed) to every socket.
+func (m *Mock) broadcast(typ string, payload map[string]any) {
+	m.mu.Lock()
+	conns := make([]*conn, 0, len(m.conns))
+	for c := range m.conns {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		c.send(event(typ, "", payload, nil))
 	}
 }
 
@@ -276,6 +312,16 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 		return m.resume(c, p)
 	case "prompt.submit":
 		return m.submit(p)
+	case "session.mutate":
+		return m.mutate(p)
+	case "projects.tree":
+		return m.tree(p)
+	case "projects.project_sessions":
+		return m.projectSessions(p)
+	case "projects.list":
+		return m.listProjects(p)
+	case "projects.create":
+		return m.createProject(p)
 	}
 	return nil, &rpcError{Code: -32601, Message: "unknown method: " + method, Data: map[string]any{"reason": "unknown_method"}}
 }
@@ -309,9 +355,10 @@ func (m *Mock) create(c *conn, p map[string]any) (any, *rpcError) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := float64(time.Now().UnixNano()) / 1e9
 	s := &session{
-		id: "local-" + randomID(), title: str(p, "title"), cwd: str(p, "cwd"),
-		replayEpoch: randomID(), subs: map[*conn]bool{c: true},
+		id: "local-" + randomID(), title: str(p, "title"), cwd: str(p, "cwd"), source: "local",
+		started: now, lastActive: now, replayEpoch: randomID(), subs: map[*conn]bool{c: true},
 	}
 	m.sessions[s.id] = s
 	return s.snapshot(), nil
@@ -336,7 +383,8 @@ func (s *session) snapshot() map[string]any {
 		"session_id": s.id, "stored_session_id": s.id, "messages": s.messages,
 		"message_count": len(s.messages), "running": s.running, "replay_epoch": s.replayEpoch,
 		"last_sequence": s.seq, "execution_generation": s.generation, "revision": s.revision,
-		"pending": []any{}, "prompts": []any{}, "info": map[string]any{"title": s.title, "cwd": s.cwd},
+		"pending": []any{}, "prompts": []any{}, "open_requests": []any{},
+		"info": map[string]any{"title": s.title, "cwd": s.cwd, "model": s.model, "reasoning_effort": s.reasoning, "source": s.source},
 	}
 }
 
@@ -361,10 +409,29 @@ func (m *Mock) submit(p map[string]any) (any, *rpcError) {
 	s.running = true
 	s.generation++
 	admission := randomID()
-	s.messages = append(s.messages, map[string]any{"id": fmt.Sprint(len(s.messages) + 1), "role": "user", "content": text})
+	s.messages = append(s.messages, map[string]any{"role": "user", "content": text})
+	s.lastActive = float64(time.Now().UnixNano()) / 1e9
+	// Auto-titling, as Hermes does after the first prompt.
+	retitle := s.title == ""
+	if retitle {
+		s.title = Title(text)
+	}
 	m.mu.Unlock()
+	if retitle {
+		m.emit(s, admission, "session.title", map[string]any{"session_id": s.id, "title": s.title})
+		m.broadcast("sessions.changed", map[string]any{})
+	}
 	go m.runTurn(s, admission, text)
 	return map[string]any{"admission_id": admission, "status": "queued", "outcome": nil}, nil
+}
+
+// Title is the mock's auto-title for a session whose first prompt is prompt.
+func Title(prompt string) string {
+	words := strings.Fields(prompt)
+	if len(words) > 4 {
+		words = words[:4]
+	}
+	return "About " + strings.Join(words, " ")
 }
 
 // Reply is the mock's scripted answer to a prompt.
@@ -389,13 +456,206 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	}
 	m.mu.Lock()
 	s.running = false
-	s.messages = append(s.messages, map[string]any{"id": fmt.Sprint(len(s.messages) + 1), "role": "assistant", "content": reply, "reasoning": reasoning})
+	// Stored transcript rows, in the shape a real session.resume returns.
+	s.messages = append(s.messages,
+		map[string]any{"role": "assistant", "content": "", "reasoning": reasoning, "tool_calls": []map[string]any{
+			{"id": toolID, "type": "function", "function": map[string]any{"name": "terminal", "arguments": `{"command":"echo mock"}`}},
+		}},
+		map[string]any{"role": "tool", "content": `{"output": "mock\n", "exit_code": 0}`, "tool_call_id": toolID, "tool_name": "terminal"},
+		map[string]any{"role": "assistant", "content": reply},
+	)
 	m.mu.Unlock()
 	m.emit(s, admission, "message.complete", map[string]any{
 		"text": reply, "content": reply, "admission_id": admission, "outcome": "completed",
 		"status": "complete", "reasoning": reasoning,
 	})
 	m.emit(s, admission, "session.info", map[string]any{"running": false, "execution_generation": s.generation})
+}
+
+func refusal(reason string) *rpcError {
+	return &rpcError{Code: 4001, Message: reason, Data: map[string]any{"reason": reason}}
+}
+
+// mutate applies session.mutate with the real gateway's payload rules and revision fence.
+func (m *Mock) mutate(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "session_id", "request_id", "expected_revision", "expected_generation", "operation", "payload"); err != nil {
+		return nil, err
+	}
+	payload, _ := p["payload"].(map[string]any)
+	op := str(p, "operation")
+	valid := false
+	switch op {
+	case "rename":
+		_, ok := payload["title"].(string)
+		valid = ok && len(payload) == 1
+	case "archive":
+		_, ok := payload["archived"].(bool)
+		valid = ok && len(payload) == 1
+	case "delete":
+		valid = len(payload) == 0
+	case "workspace":
+		valid = str(payload, "cwd") != "" && len(payload) == 1
+	case "model":
+		valid = str(payload, "model") != ""
+	case "reasoning":
+		valid = str(payload, "effort") != "" && len(payload) == 1
+	}
+	if !valid || str(p, "request_id") == "" {
+		return nil, invalidParams("payload")
+	}
+	metadata := op == "rename" || op == "archive"
+	if _, fenced := p["expected_generation"]; !metadata && !fenced {
+		return nil, invalidParams("expected_generation")
+	}
+	m.mu.Lock()
+	s, ok := m.sessions[str(p, "session_id")]
+	if !ok {
+		m.mu.Unlock()
+		return nil, &rpcError{Code: 4004, Message: "not_found", Data: map[string]any{"reason": "not_found"}}
+	}
+	if rev, _ := p["expected_revision"].(float64); int(rev) != s.revision {
+		m.mu.Unlock()
+		return nil, refusal("revision_conflict")
+	}
+	s.revision++
+	switch op {
+	case "rename":
+		s.title = str(payload, "title")
+	case "archive":
+		s.archived = payload["archived"].(bool)
+	case "delete":
+		delete(m.sessions, s.id)
+	case "workspace":
+		s.cwd = str(payload, "cwd")
+	case "model":
+		s.model = str(payload, "model")
+	case "reasoning":
+		s.reasoning = str(payload, "effort")
+	}
+	rev := s.revision
+	m.mu.Unlock()
+	m.broadcast("sessions.changed", map[string]any{})
+	return map[string]any{"session_id": s.id, "operation": op, "revision": rev}, nil
+}
+
+const noProject = "__no_project__"
+
+// projectOf is the project whose folder holds cwd, or nil (Hermes' Inbox, "Home").
+func (m *Mock) projectOf(cwd string) *project {
+	for _, pr := range m.projects {
+		if cwd != "" && (cwd == pr.Path || strings.HasPrefix(cwd, pr.Path+"/")) {
+			return pr
+		}
+	}
+	return nil
+}
+
+func (s *session) row() map[string]any {
+	return map[string]any{
+		"id": s.id, "title": s.title, "source": s.source, "cwd": s.cwd, "archived": s.archived,
+		"started_at": s.started, "last_active": s.lastActive, "message_count": len(s.messages),
+		"is_active": s.running, "model": s.model,
+	}
+}
+
+// node renders a project (nil = the no-project node) the way projects.tree does.
+func (m *Mock) node(pr *project, withSessions bool) map[string]any {
+	id, label, path := noProject, "Home", any(nil)
+	if pr != nil {
+		id, label, path = pr.ID, pr.Name, pr.Path
+	}
+	var rows []map[string]any
+	var ids []string
+	for _, s := range m.sessions {
+		if m.projectOf(s.cwd) == pr {
+			rows = append(rows, s.row())
+			ids = append(ids, s.id)
+		}
+	}
+	n := map[string]any{"id": id, "label": label, "path": path, "isNoProject": pr == nil, "sessionCount": len(rows), "sessionIds": ids}
+	if withSessions {
+		n["repos"] = []map[string]any{{"id": id, "label": label, "path": path,
+			"groups": []map[string]any{{"id": id, "label": label, "path": path, "sessions": rows}}}}
+	}
+	return n
+}
+
+func (m *Mock) tree(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "preview_limit", "session_limit"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nodes := []map[string]any{m.node(nil, false)}
+	for _, pr := range m.projects {
+		if !pr.Archived {
+			nodes = append(nodes, m.node(pr, false))
+		}
+	}
+	return map[string]any{"projects": nodes, "active_id": nil}, nil
+}
+
+func (m *Mock) projectSessions(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "project_id", "session_limit"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := str(p, "project_id")
+	if id == noProject {
+		return map[string]any{"project": m.node(nil, true)}, nil
+	}
+	for _, pr := range m.projects {
+		if pr.ID == id {
+			return map[string]any{"project": m.node(pr, true)}, nil
+		}
+	}
+	return map[string]any{"project": nil}, nil
+}
+
+func (pr *project) info() map[string]any {
+	return map[string]any{"id": pr.ID, "slug": pr.Slug, "name": pr.Name, "primary_path": pr.Path,
+		"archived": pr.Archived, "created_at": pr.Created, "folders": []map[string]any{{"path": pr.Path}}}
+}
+
+func (m *Mock) listProjects(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := []map[string]any{}
+	for _, pr := range m.projects {
+		list = append(list, pr.info())
+	}
+	return map[string]any{"projects": list, "active_id": nil}, nil
+}
+
+func (m *Mock) createProject(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "name", "folders", "slug", "primary_path", "description", "icon", "color", "board_slug", "use"); err != nil {
+		return nil, err
+	}
+	name, path := strings.TrimSpace(str(p, "name")), str(p, "primary_path")
+	if path == "" {
+		if f, _ := p["folders"].([]any); len(f) > 0 {
+			path, _ = f[0].(string)
+		}
+	}
+	if name == "" || !strings.HasPrefix(path, "/") {
+		return nil, invalidParams("name", "primary_path")
+	}
+	m.mu.Lock()
+	for _, pr := range m.projects {
+		if pr.Path == path {
+			m.mu.Unlock()
+			return nil, &rpcError{Code: 5063, Message: "a project already uses that folder"}
+		}
+	}
+	pr := &project{ID: "proj-" + randomID()[:8], Slug: strings.ToLower(strings.ReplaceAll(name, " ", "-")), Name: name, Path: path, Created: time.Now().Unix()}
+	m.projects = append(m.projects, pr)
+	m.mu.Unlock()
+	m.broadcast("projects.changed", map[string]any{})
+	return map[string]any{"project": pr.info()}, nil
 }
 
 func (m *Mock) emit(s *session, admission, typ string, payload map[string]any) {

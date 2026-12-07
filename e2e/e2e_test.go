@@ -192,7 +192,38 @@ func TestHermesUnavailable(t *testing.T) {
 
 func TestBrowserChat(t *testing.T) {
 	url, _ := start(t, true)
-	browserChat(t, url, nil)
+	ctx := browserChat(t, url, nil)
+	const prompt = "hello from the browser"
+
+	// The new session gets a URL and a sidebar entry under Hermes' title; Discord sessions stay out.
+	if err := chromedp.Do(ctx,
+		chromedp.Poll[chromedp.Void](`document.querySelector('nav [data-session-id]')?.textContent === `+jsString(mockhermes.Title(prompt))),
+	); err != nil {
+		t.Fatal(err)
+	}
+	path, err := chromedp.Run(ctx, chromedp.Evaluate[string](`location.pathname`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidebar, err := chromedp.Run(ctx, chromedp.TextContent(`nav`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(path, "/s/local-") {
+		t.Fatalf("path after first message = %q, want /s/<session>", path)
+	}
+	if strings.Contains(sidebar, "From Discord") {
+		t.Fatalf("sidebar lists a Discord session: %q", sidebar)
+	}
+
+	// Reloading the session's URL restores its transcript from Hermes.
+	if err := chromedp.Do(ctx,
+		chromedp.Reload(),
+		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].some(e => e.textContent.includes(`+jsString(mockhermes.Reply(prompt))+`) && e.textContent.includes("2 steps"))`),
+		chromedp.WaitVisible(`[data-role="user"]`),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The page loads while Hermes is down; a message sent then is delivered once Hermes is up.
@@ -202,17 +233,17 @@ func TestBrowserSendsBeforeHermesIsUp(t *testing.T) {
 }
 
 // browserChat sends one message from the built UI and checks the streamed reply. afterSend,
-// if set, runs once the message is typed.
-func browserChat(t *testing.T, url string, afterSend func()) {
+// if set, runs once the message is typed. It returns the browser context for further checks.
+func browserChat(t *testing.T, url string, afterSend func()) context.Context {
 	t.Helper()
 	index, err := fs.ReadFile(web.Dist(), "index.html")
 	if err != nil || !strings.Contains(string(index), "<script") {
 		t.Fatal("web/dist has no built UI; run `make build` first")
 	}
 	ctx, cancel := chromedp.NewContext(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	const prompt = "hello from the browser"
 	composer := `textarea[aria-label="Message"]`
@@ -247,6 +278,7 @@ func browserChat(t *testing.T, url string, afterSend func()) {
 	if !strings.Contains(reply, "2 steps") {
 		t.Fatalf("assistant message %q has no collapsed two-step trace", reply)
 	}
+	return ctx
 }
 
 func jsString(s string) string {

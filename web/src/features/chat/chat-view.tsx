@@ -1,3 +1,6 @@
+import { useEffect } from 'react'
+import { useLocation } from 'wouter'
+
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent } from '@/components/ui/message'
 import {
@@ -12,27 +15,41 @@ import {
 
 import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
-import { useChat } from './store'
+import { useChat, type ChatMessage } from './store'
 
-export function ChatView() {
+const NO_MESSAGES: ChatMessage[] = []
+
+// sessionId null is a new chat; its first message creates the session (in cwd, if set).
+export function ChatView({ sessionId, cwd }: { sessionId: string | null; cwd?: string | null }) {
   return (
     <MessageScrollerProvider autoScroll>
-      <ChatLayout />
+      <ChatLayout sessionId={sessionId} cwd={cwd} />
     </MessageScrollerProvider>
   )
 }
 
-function ChatLayout() {
-  const { messages, connection, running, error, send } = useChat()
+function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string | null }) {
+  const chat = useChat((s) => (sessionId ? s.chats[sessionId] : undefined))
+  const connection = useChat((s) => s.connection)
+  const error = useChat((s) => s.error)
+  const open = useChat((s) => s.open)
+  const send = useChat((s) => s.send)
+  const [, navigate] = useLocation()
   const { scrollToEnd } = useMessageScroller()
 
+  useEffect(() => open(sessionId), [open, sessionId])
+
+  const messages = chat?.messages ?? NO_MESSAGES
+  const loading = sessionId !== null && !chat?.loaded
+
   return (
-    <div className="flex h-full w-full flex-col gap-3 pb-4">
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-3 pb-4">
       {/* The scroller spans the window so its scrollbar sits at the edge, not against the messages. */}
       <div className="min-h-0 flex-1">
         <MessageScroller>
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 py-4">
+              {loading && messages.length === 0 && <p className="text-sm text-muted-foreground">Loading…</p>}
               {messages.map((m) => (
                 <MessageScrollerItem key={m.id} messageId={m.id}>
                   <Message align={m.role === 'user' ? 'end' : 'start'}>
@@ -57,11 +74,11 @@ function ChatLayout() {
         {error && <p className="text-sm text-destructive">{error}</p>}
         {connection !== 'open' && <p className="text-xs text-muted-foreground">Connecting to Hermes…</p>}
         <Composer
-          disabled={running}
+          disabled={Boolean(chat?.running)}
           onSend={(text) => {
             // Sending while scrolled up jumps back to the conversation's end.
             scrollToEnd()
-            send(text)
+            void send({ sessionId, text, cwd, onCreated: (id) => navigate(`/s/${id}`) })
           }}
         />
       </div>
