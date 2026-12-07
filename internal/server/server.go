@@ -3,19 +3,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"hermes-better-ui/internal/hermes"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
-
-	"hermes-better-ui/internal/hermes"
 )
 
 const (
@@ -26,13 +28,31 @@ const (
 	frameLimit = 64 << 20
 )
 
+var basePath = regexp.MustCompile(`^/([a-zA-Z0-9_-]+/)*$`)
+
 // New returns the handler for the UI in ui and the Hermes home behind ctl.
-func New(ctl hermes.Control, ui fs.FS) http.Handler {
+func New(ctl hermes.Control, ui fs.FS, base string) (http.Handler, error) {
+	if base == "" {
+		base = "/"
+	}
+	if !basePath.MatchString(base) {
+		return nil, fmt.Errorf("invalid HERMES_UI_BASE %q: want a path like / or /chat/", base)
+	}
+	index, err := fs.ReadFile(ui, "index.html")
+	if err != nil {
+		return nil, fmt.Errorf("read UI index: %w", err)
+	}
+	index = bytes.Replace(index, []byte(`<base href="/"`), []byte(`<base href="`+base+`"`), 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ws", func(w http.ResponseWriter, r *http.Request) { bridgeSocket(ctl, w, r) })
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { proxyHTTP(ctl, w, r) })
-	mux.Handle("/", spa(ui))
-	return mux
+	mux.Handle("/", spa(ui, index))
+	if base == "/" {
+		return mux, nil
+	}
+	mounted := http.NewServeMux()
+	mounted.Handle(base, http.StripPrefix(strings.TrimSuffix(base, "/"), mux))
+	return mounted, nil
 }
 
 func proxyHTTP(ctl hermes.Control, w http.ResponseWriter, r *http.Request) {
@@ -131,7 +151,7 @@ func truncate(s string) string {
 }
 
 // spa serves the built UI; unknown paths get index.html so client-side routes load.
-func spa(ui fs.FS) http.Handler {
+func spa(ui fs.FS, index []byte) http.Handler {
 	files := http.FileServerFS(ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
@@ -145,6 +165,6 @@ func spa(ui fs.FS) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFileFS(w, r, ui, "index.html")
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
 	})
 }

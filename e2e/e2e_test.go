@@ -38,9 +38,14 @@ func start(t *testing.T, withMock bool) (string, string, *mockhermes.Mock) {
 	if withMock {
 		m = startMock(t, home)
 	}
-	srv := httptest.NewServer(server.New(hermes.Control{Home: home}, web.Dist()))
+	base := os.Getenv("HERMES_UI_BASE")
+	handler, err := server.New(hermes.Control{Home: home}, web.Dist(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return srv.URL, home, m
+	return srv.URL + strings.TrimSuffix(base, "/"), home, m
 }
 
 func startMock(t *testing.T, home string) *mockhermes.Mock {
@@ -197,6 +202,7 @@ func TestHermesUnavailable(t *testing.T) {
 func TestBrowserChat(t *testing.T) {
 	url, _, mock := start(t, true)
 	ctx := browserChat(t, url, nil)
+	base := strings.TrimSuffix(os.Getenv("HERMES_UI_BASE"), "/")
 	const prompt = "hello from the browser"
 
 	// The new session gets a URL and a sidebar entry under Hermes' title; Discord sessions stay out.
@@ -213,8 +219,8 @@ func TestBrowserChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(path, "/s/local-") {
-		t.Fatalf("path after first message = %q, want /s/<session>", path)
+	if !strings.HasPrefix(path, base+"/s/local-") {
+		t.Fatalf("path after first message = %q, want %s/s/<session>", path, base)
 	}
 	if strings.Contains(sidebar, "From Discord") {
 		t.Fatalf("sidebar lists a Discord session: %q", sidebar)
@@ -235,7 +241,7 @@ func TestBrowserChat(t *testing.T) {
 		chromedp.Click(`//button[contains(., "New project")]`),
 		chromedp.SendKeys(`//label[contains(., "Name")]//input`, "Website"),
 		chromedp.SendKeys(`//label[contains(., "Folder")]//input`, "~/code/website\n"),
-		chromedp.Poll[chromedp.Void](`location.pathname.startsWith("/p/")`),
+		chromedp.Poll[chromedp.Void](`location.pathname.startsWith(`+jsString(base+"/p/")+`)`),
 		chromedp.SendKeys(`textarea[aria-label="Message"]`, projectPrompt+"\n"),
 		chromedp.Poll[chromedp.Void](`document.querySelector('section[aria-label="Website"] [data-session-id]')?.textContent === `+jsString(mockhermes.Title(projectPrompt))),
 	); err != nil {
@@ -349,7 +355,7 @@ func browserChat(t *testing.T, url string, afterSend func()) context.Context {
 	if err := chromedp.Do(ctx,
 		// Wide enough for the desktop layout, where the sidebar is always shown.
 		chromedp.EmulateViewport(1280, 800),
-		chromedp.Navigate(url),
+		chromedp.Navigate(url+"/"),
 		chromedp.WaitEnabled(composer),
 		chromedp.SendKeys(composer, prompt+"\n"),
 	); err != nil {

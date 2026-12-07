@@ -58,7 +58,7 @@ const fetched = new Map<string, Promise<string>>()
 export function hermesFileUrl(path: string): Promise<string> {
   let p = fetched.get(path)
   if (!p) {
-    p = fetch(`/api/fs/read-data-url?path=${encodeURIComponent(path)}`)
+    p = fetch(new URL(`api/fs/read-data-url?path=${encodeURIComponent(path)}`, document.baseURI))
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} reading ${path}`))))
       .then((body: string | { dataUrl?: string }) => (typeof body === 'string' ? body : body.dataUrl ?? ''))
     p.catch(() => fetched.delete(path))

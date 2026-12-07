@@ -181,8 +181,9 @@ export class Gateway {
 }
 
 export function gatewayUrl(): string {
-  const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${scheme}://${location.host}/api/ws`
+  const url = new URL('api/ws', document.baseURI)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.href
 }
 
 // The app's one connection to Hermes.

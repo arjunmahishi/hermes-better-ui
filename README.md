@@ -28,7 +28,10 @@ make build                 # needs Go and pnpm
 HERMES_HOME=~/.hermes HERMES_UI_ADDR=127.0.0.1:8765 ./bin/hermes-better-ui
 ```
 
-`make linux` builds `bin/hermes-better-ui-linux-amd64` for a server.
+`make linux` builds `bin/hermes-better-ui-linux-amd64` for a server. To serve under a
+subpath, set `HERMES_UI_BASE=/hermes-chat/` when starting the binary and configure the
+reverse proxy to forward that path without stripping it. The base path defaults to `/` and
+must have a leading and trailing slash.
 
 ## Develop
 

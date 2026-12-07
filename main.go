@@ -3,14 +3,13 @@ package main
 
 import (
 	"context"
+	"hermes-better-ui/internal/hermes"
+	"hermes-better-ui/internal/server"
+	"hermes-better-ui/web"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-
-	"hermes-better-ui/internal/hermes"
-	"hermes-better-ui/internal/server"
-	"hermes-better-ui/web"
 )
 
 func main() {
@@ -35,8 +34,13 @@ func main() {
 		slog.Info("hermes gateway", "origin", ep.APIOrigin, "profile", ep.ProfileID)
 	}
 
+	handler, err := server.New(ctl, web.Dist(), os.Getenv("HERMES_UI_BASE"))
+	if err != nil {
+		slog.Error("configuring server", "err", err)
+		os.Exit(1)
+	}
 	slog.Info("hermes-better-ui listening", "addr", addr)
-	if err := http.ListenAndServe(addr, server.New(ctl, web.Dist())); err != nil {
+	if err := http.ListenAndServe(addr, handler); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
