@@ -1,0 +1,438 @@
+// Package mockhermes is a fake Hermes gateway for tests and local development. It speaks the
+// same wire protocol as a real gateway: the control socket ($HOME/gateway.sock: identify,
+// session-ticket), ticketed REST, and the canonical JSON-RPC socket at /api/ws. Frame shapes
+// follow captures from a real gateway. It is not a model: replies are scripted.
+package mockhermes
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Options configures a Mock.
+type Options struct {
+	Home  string        // directory for gateway.sock; must exist
+	Delay time.Duration // pause between streamed frames
+}
+
+// Mock is a running fake gateway.
+type Mock struct {
+	opts       Options
+	instanceID string
+	control    net.Listener
+	http       *http.Server
+	origin     string
+
+	mu       sync.Mutex
+	tickets  map[string]ticket
+	sessions map[string]*session
+}
+
+type ticket struct {
+	purpose string
+	expires time.Time
+}
+
+type session struct {
+	id          string
+	title       string
+	cwd         string
+	messages    []map[string]any
+	seq         int
+	generation  int
+	revision    int
+	running     bool
+	replayEpoch string
+	subs        map[*conn]bool
+}
+
+// Start runs a mock gateway: control socket in opts.Home, HTTP on a free loopback port.
+func Start(opts Options) (*Mock, error) {
+	sock := filepath.Join(opts.Home, "gateway.sock")
+	os.Remove(sock)
+	control, err := net.Listen("unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		control.Close()
+		return nil, err
+	}
+	m := &Mock{
+		opts:       opts,
+		instanceID: randomID(),
+		control:    control,
+		origin:     "http://" + ln.Addr().String(),
+		tickets:    map[string]ticket{},
+		sessions:   map[string]*session{},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ws", m.serveSocket)
+	mux.HandleFunc("GET /api/profiles", m.withTicket(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"profiles": []map[string]any{
+			{"name": "default", "path": opts.Home, "is_default": true, "model": "mock/model"},
+		}})
+	}))
+	m.http = &http.Server{Handler: mux}
+	go m.http.Serve(ln)
+	go m.serveControl()
+	return m, nil
+}
+
+// Origin is the mock's API origin, as identify reports it.
+func (m *Mock) Origin() string { return m.origin }
+
+// Close stops the mock.
+func (m *Mock) Close() {
+	m.control.Close()
+	m.http.Close()
+}
+
+// ---- control socket ----
+
+func (m *Mock) serveControl() {
+	for {
+		c, err := m.control.Accept()
+		if err != nil {
+			return
+		}
+		go m.handleControl(c)
+	}
+}
+
+func (m *Mock) handleControl(c net.Conn) {
+	defer c.Close()
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var req struct {
+		Verb   string `json:"verb"`
+		Params struct {
+			ProfileID  string `json:"profile_id"`
+			InstanceID string `json:"instance_id"`
+			Purpose    string `json:"purpose"`
+		} `json:"params"`
+	}
+	reply := func(ok bool, v any) {
+		resp := map[string]any{"ok": ok, "protocol": 1, "id": 1}
+		if ok {
+			resp["result"] = v
+		} else {
+			resp["error"] = v
+		}
+		b, _ := json.Marshal(resp)
+		c.Write(append(b, '\n'))
+	}
+	if json.Unmarshal(line, &req) != nil {
+		reply(false, "bad request")
+		return
+	}
+	switch req.Verb {
+	case "identify":
+		reply(true, map[string]any{
+			"protocol": 1, "kind": "hermes-gateway", "state": "ready",
+			"hermes_home": m.opts.Home, "instance_id": m.instanceID, "runtime_protocol": 1,
+			"authority_epoch": 1, "api_origin": m.origin,
+			"served_profiles": []map[string]any{{"profile_id": m.opts.Home, "home": m.opts.Home}},
+			"capabilities":    []string{"session-authority-v1", "durable-admission-v1", "event-replay-v1"},
+		})
+	case "session-ticket":
+		p := req.Params
+		if p.InstanceID != m.instanceID || p.ProfileID != m.opts.Home {
+			reply(false, "stale instance or unknown profile")
+			return
+		}
+		t := randomID()
+		m.mu.Lock()
+		m.tickets[t] = ticket{purpose: p.Purpose, expires: time.Now().Add(30 * time.Second)}
+		m.mu.Unlock()
+		reply(true, map[string]any{"ticket": t, "expires_in_seconds": 30, "instance_id": m.instanceID, "profile_id": m.opts.Home})
+	default:
+		reply(false, "unknown verb")
+	}
+}
+
+// redeem consumes a one-use ticket; it reports whether it was valid for purpose.
+func (m *Mock) redeem(t, purpose string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tk, ok := m.tickets[t]
+	delete(m.tickets, t)
+	return ok && tk.purpose == purpose && time.Now().Before(tk.expires)
+}
+
+func (m *Mock) withTicket(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !m.redeem(r.Header.Get("X-Hermes-Gateway-Ticket"), "native-http") {
+			http.Error(w, `{"detail":"Unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// ---- gateway socket ----
+
+type conn struct {
+	ws *websocket.Conn
+	mu sync.Mutex // serializes writes
+}
+
+func (c *conn) send(v any) {
+	b, _ := json.Marshal(v)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ws.Write(context.Background(), websocket.MessageText, b)
+}
+
+func (m *Mock) serveSocket(w http.ResponseWriter, r *http.Request) {
+	var gateway, valid bool
+	for _, p := range strings.Split(r.Header.Get("Sec-WebSocket-Protocol"), ",") {
+		p = strings.TrimSpace(p)
+		gateway = gateway || p == "hermes-gateway-v1"
+		if t, ok := strings.CutPrefix(p, "hermes-gateway-ticket."); ok {
+			valid = m.redeem(t, "interactive")
+		}
+	}
+	if !gateway || !valid {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"hermes-gateway-v1"}})
+	if err != nil {
+		return
+	}
+	ws.SetReadLimit(64 << 20)
+	c := &conn{ws: ws}
+	defer m.unsubscribe(c)
+	c.send(event("gateway.ready", "", map[string]any{
+		"skin": map[string]any{"name": "default"}, "replay_epoch": m.instanceID,
+	}, nil))
+	for {
+		_, b, err := ws.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if json.Unmarshal(b, &req) != nil {
+			continue
+		}
+		result, rpcErr := m.dispatch(c, req.Method, req.Params)
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		if rpcErr != nil {
+			resp["error"] = rpcErr
+		} else {
+			resp["result"] = result
+		}
+		c.send(resp)
+	}
+}
+
+func (m *Mock) unsubscribe(c *conn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		delete(s.subs, c)
+	}
+}
+
+type rpcError struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data,omitempty"`
+}
+
+func invalidParams(fields ...string) *rpcError {
+	return &rpcError{Code: 4001, Message: "invalid_params", Data: map[string]any{"reason": "invalid_params", "fields": fields}}
+}
+
+func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcError) {
+	switch method {
+	case "ping":
+		return map[string]any{"pong": true}, nil
+	case "session.create":
+		return m.create(c, p)
+	case "session.resume":
+		return m.resume(c, p)
+	case "prompt.submit":
+		return m.submit(p)
+	}
+	return nil, &rpcError{Code: -32601, Message: "unknown method: " + method, Data: map[string]any{"reason": "unknown_method"}}
+}
+
+// allowed mirrors the canonical contract's closed key sets: unknown keys are refused.
+func allowed(p map[string]any, keys ...string) *rpcError {
+	var bad []string
+	for k := range p {
+		ok := false
+		for _, a := range keys {
+			ok = ok || k == a
+		}
+		if !ok {
+			bad = append(bad, k)
+		}
+	}
+	if bad != nil {
+		return invalidParams(bad...)
+	}
+	return nil
+}
+
+func str(p map[string]any, k string) string { s, _ := p[k].(string); return s }
+
+func (m *Mock) create(c *conn, p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "request_id", "source", "cwd", "model", "provider", "reasoning", "profile", "title", "hidden", "cwd_explicit"); err != nil {
+		return nil, err
+	}
+	if str(p, "source") != "gui" && str(p, "source") != "" {
+		return nil, invalidParams("source")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := &session{
+		id: "local-" + randomID(), title: str(p, "title"), cwd: str(p, "cwd"),
+		replayEpoch: randomID(), subs: map[*conn]bool{c: true},
+	}
+	m.sessions[s.id] = s
+	return s.snapshot(), nil
+}
+
+func (m *Mock) resume(c *conn, p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "session_id", "profile", "omit_messages"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[str(p, "session_id")]
+	if !ok {
+		return nil, &rpcError{Code: 4004, Message: "not_found", Data: map[string]any{"reason": "not_found"}}
+	}
+	s.subs[c] = true
+	return s.snapshot(), nil
+}
+
+func (s *session) snapshot() map[string]any {
+	return map[string]any{
+		"session_id": s.id, "stored_session_id": s.id, "messages": s.messages,
+		"message_count": len(s.messages), "running": s.running, "replay_epoch": s.replayEpoch,
+		"last_sequence": s.seq, "execution_generation": s.generation, "revision": s.revision,
+		"pending": []any{}, "prompts": []any{}, "info": map[string]any{"title": s.title, "cwd": s.cwd},
+	}
+}
+
+func (m *Mock) submit(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "session_id", "submission_id", "text", "attachments", "profile", "queued"); err != nil {
+		return nil, err
+	}
+	text := str(p, "text")
+	if str(p, "submission_id") == "" || text == "" {
+		return nil, invalidParams("submission_id", "text")
+	}
+	m.mu.Lock()
+	s, ok := m.sessions[str(p, "session_id")]
+	if !ok {
+		m.mu.Unlock()
+		return nil, &rpcError{Code: 4004, Message: "not_found", Data: map[string]any{"reason": "not_found"}}
+	}
+	if s.running {
+		m.mu.Unlock()
+		return nil, &rpcError{Code: 4009, Message: "session_busy", Data: map[string]any{"reason": "session_busy"}}
+	}
+	s.running = true
+	s.generation++
+	admission := randomID()
+	s.messages = append(s.messages, map[string]any{"id": fmt.Sprint(len(s.messages) + 1), "role": "user", "content": text})
+	m.mu.Unlock()
+	go m.runTurn(s, admission, text)
+	return map[string]any{"admission_id": admission, "status": "queued", "outcome": nil}, nil
+}
+
+// Reply is the mock's scripted answer to a prompt.
+func Reply(prompt string) string { return "You said: " + prompt }
+
+// runTurn streams one scripted turn with the frame sequence a real gateway sends.
+func (m *Mock) runTurn(s *session, admission, prompt string) {
+	reply := Reply(prompt)
+	reasoning := "Considering the request."
+	toolID := "call_" + randomID()
+	m.emit(s, admission, "session.info", map[string]any{"running": true, "execution_generation": s.generation})
+	m.emit(s, admission, "message.start", map[string]any{})
+	for _, w := range strings.SplitAfter(reasoning, " ") {
+		m.emit(s, admission, "reasoning.delta", map[string]any{"text": w})
+	}
+	args := map[string]any{"command": "echo mock"}
+	m.emit(s, admission, "tool.start", map[string]any{"tool_id": toolID, "tool_call_id": toolID, "name": "terminal", "tool_name": "terminal", "context": "echo mock", "args": args})
+	m.emit(s, admission, "tool.complete", map[string]any{"tool_id": toolID, "tool_call_id": toolID, "name": "terminal", "tool_name": "terminal", "args": args, "is_error": false, "result": `{"output": "mock\n", "exit_code": 0}`})
+	m.emit(s, admission, "message.delta", map[string]any{"text": nil}) // segment boundary
+	for _, w := range strings.SplitAfter(reply, " ") {
+		m.emit(s, admission, "message.delta", map[string]any{"text": w})
+	}
+	m.mu.Lock()
+	s.running = false
+	s.messages = append(s.messages, map[string]any{"id": fmt.Sprint(len(s.messages) + 1), "role": "assistant", "content": reply, "reasoning": reasoning})
+	m.mu.Unlock()
+	m.emit(s, admission, "message.complete", map[string]any{
+		"text": reply, "content": reply, "admission_id": admission, "outcome": "completed",
+		"status": "complete", "reasoning": reasoning,
+	})
+	m.emit(s, admission, "session.info", map[string]any{"running": false, "execution_generation": s.generation})
+}
+
+func (m *Mock) emit(s *session, admission, typ string, payload map[string]any) {
+	time.Sleep(m.opts.Delay)
+	m.mu.Lock()
+	s.seq++
+	frame := event(typ, s.id, payload, map[string]any{
+		"seq": s.seq, "replay_epoch": s.replayEpoch, "execution_generation": s.generation,
+		"admission_id": admission, "authority_epoch": 1,
+	})
+	subs := make([]*conn, 0, len(s.subs))
+	for c := range s.subs {
+		subs = append(subs, c)
+	}
+	m.mu.Unlock()
+	for _, c := range subs {
+		c.send(frame)
+	}
+}
+
+func event(typ, sessionID string, payload map[string]any, stamp map[string]any) map[string]any {
+	params := map[string]any{"type": typ, "session_id": sessionID, "payload": payload}
+	for k, v := range stamp {
+		params[k] = v
+	}
+	return map[string]any{"jsonrpc": "2.0", "method": "event", "params": params}
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func randomID() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		panic(errors.New("crypto/rand failed"))
+	}
+	return hex.EncodeToString(b)
+}

@@ -1,0 +1,255 @@
+// End-to-end tests: the real hermes-better-ui server (and, in the browser test, the real built UI)
+// against mockhermes, which speaks Hermes' wire protocol.
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"hermes-better-ui/internal/hermes"
+	"hermes-better-ui/internal/mockhermes"
+	"hermes-better-ui/internal/server"
+	"hermes-better-ui/web"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+	"github.com/coder/websocket"
+)
+
+// start runs hermes-better-ui (and mockhermes, if withMock) and returns hermes-better-ui's URL and HERMES_HOME.
+func start(t *testing.T, withMock bool) (string, string) {
+	t.Helper()
+	// Unix socket paths are capped at ~104 bytes on macOS; t.TempDir() can exceed it.
+	home, err := os.MkdirTemp("/tmp", "hermes-better-ui-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	if withMock {
+		startMock(t, home)
+	}
+	srv := httptest.NewServer(server.New(hermes.Control{Home: home}, web.Dist()))
+	t.Cleanup(srv.Close)
+	return srv.URL, home
+}
+
+func startMock(t *testing.T, home string) {
+	t.Helper()
+	m, err := mockhermes.Start(mockhermes.Options{Home: home, Delay: 2 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+}
+
+type frame struct {
+	ID     string          `json:"id"`
+	Method string          `json:"method"`
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+	Params struct {
+		Type      string         `json:"type"`
+		SessionID string         `json:"session_id"`
+		Payload   map[string]any `json:"payload"`
+	} `json:"params"`
+}
+
+type rpc struct {
+	t  *testing.T
+	ws *websocket.Conn
+	n  int
+}
+
+func (c *rpc) read(ctx context.Context) frame {
+	c.t.Helper()
+	_, b, err := c.ws.Read(ctx)
+	if err != nil {
+		c.t.Fatalf("read: %v", err)
+	}
+	var f frame
+	if err := json.Unmarshal(b, &f); err != nil {
+		c.t.Fatalf("frame %s: %v", b, err)
+	}
+	return f
+}
+
+// call sends a request and returns its result, skipping events that arrive first.
+func (c *rpc) call(ctx context.Context, method string, params map[string]any) json.RawMessage {
+	c.t.Helper()
+	c.n++
+	id := fmt.Sprint("e", c.n)
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if err := c.ws.Write(ctx, websocket.MessageText, b); err != nil {
+		c.t.Fatal(err)
+	}
+	for {
+		f := c.read(ctx)
+		if f.ID == id {
+			if f.Error != nil {
+				c.t.Fatalf("%s: %s", method, f.Error)
+			}
+			return f.Result
+		}
+	}
+}
+
+func TestChatOverSocket(t *testing.T) {
+	url, _ := start(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/api/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	c := &rpc{t: t, ws: ws}
+
+	if f := c.read(ctx); f.Params.Type != "gateway.ready" {
+		t.Fatalf("first frame = %q, want gateway.ready", f.Params.Type)
+	}
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	json.Unmarshal(c.call(ctx, "session.create", map[string]any{"request_id": "r1", "source": "gui"}), &created)
+	if created.SessionID == "" {
+		t.Fatal("session.create returned no session_id")
+	}
+	c.call(ctx, "prompt.submit", map[string]any{"session_id": created.SessionID, "submission_id": "s1", "text": "hello"})
+
+	var streamed strings.Builder
+	var tools []string
+	for {
+		f := c.read(ctx)
+		if f.Method != "event" || f.Params.SessionID != created.SessionID {
+			continue
+		}
+		p := f.Params.Payload
+		switch f.Params.Type {
+		case "message.delta":
+			if s, ok := p["text"].(string); ok {
+				streamed.WriteString(s)
+			}
+		case "tool.complete":
+			tools = append(tools, p["name"].(string))
+		case "message.complete":
+			want := mockhermes.Reply("hello")
+			if streamed.String() != want || p["text"] != want {
+				t.Fatalf("streamed %q, final %q; want %q", streamed.String(), p["text"], want)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("tool calls = %v, want one", tools)
+			}
+			return
+		}
+	}
+}
+
+func TestHTTPPassthrough(t *testing.T) {
+	url, _ := start(t, true)
+	// Two requests: each must carry its own fresh one-use ticket.
+	for range 2 {
+		resp, err := http.Get(url + "/api/profiles")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(body), `"default"`) {
+			t.Fatalf("GET /api/profiles = %d %s", resp.StatusCode, body)
+		}
+	}
+}
+
+func TestHermesUnavailable(t *testing.T) {
+	url, _ := start(t, false)
+	resp, err := http.Get(url + "/api/profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("GET /api/profiles with no gateway = %d, want 502", resp.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(url, "http")+"/api/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = ws.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+		t.Fatalf("socket with no gateway closed with %v, want StatusTryAgainLater", err)
+	}
+}
+
+func TestBrowserChat(t *testing.T) {
+	url, _ := start(t, true)
+	browserChat(t, url, nil)
+}
+
+// The page loads while Hermes is down; a message sent then is delivered once Hermes is up.
+func TestBrowserSendsBeforeHermesIsUp(t *testing.T) {
+	url, home := start(t, false)
+	browserChat(t, url, func() { startMock(t, home) })
+}
+
+// browserChat sends one message from the built UI and checks the streamed reply. afterSend,
+// if set, runs once the message is typed.
+func browserChat(t *testing.T, url string, afterSend func()) {
+	t.Helper()
+	index, err := fs.ReadFile(web.Dist(), "index.html")
+	if err != nil || !strings.Contains(string(index), "<script") {
+		t.Fatal("web/dist has no built UI; run `make build` first")
+	}
+	ctx, cancel := chromedp.NewContext(context.Background())
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	const prompt = "hello from the browser"
+	composer := `textarea[aria-label="Message"]`
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(url),
+		chromedp.WaitEnabled(composer),
+		chromedp.SendKeys(composer, prompt+"\n"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if afterSend != nil {
+		afterSend()
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.WaitVisible(`[data-role="user"]`),
+		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].some(e => e.textContent.includes(`+jsString(mockhermes.Reply(prompt))+`))`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	user, err := chromedp.Run(ctx, chromedp.Text(`[data-role="user"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := chromedp.Run(ctx, chromedp.Text(`[data-role="assistant"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(user, prompt) {
+		t.Fatalf("user bubble = %q, want %q", user, prompt)
+	}
+	// The mock's turn has reasoning plus one tool call.
+	if !strings.Contains(reply, "2 steps") {
+		t.Fatalf("assistant message %q has no collapsed two-step trace", reply)
+	}
+}
+
+func jsString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
