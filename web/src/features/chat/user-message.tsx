@@ -16,7 +16,7 @@ export function UserMessage({ message }: { message: ChatMessage }) {
         </div>
       )}
       {message.text && (
-        <Bubble variant="muted">
+        <Bubble variant="tinted">
           <BubbleContent className="whitespace-pre-wrap">{message.text}</BubbleContent>
         </Bubble>
       )}

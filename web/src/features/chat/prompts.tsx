@@ -88,7 +88,7 @@ function Clarify({ prompt, onAnswer }: { prompt: Extract<Prompt, { kind: 'clarif
       {prompt.questions.map((q) => (
         <fieldset key={q.qid} className="flex flex-col gap-2">
           <legend className="mb-2 flex items-start gap-2 font-medium">
-            <CircleHelpIcon className="mt-0.5 size-4 shrink-0 text-sky-400" />
+            <CircleHelpIcon className="mt-0.5 size-4 shrink-0 text-primary" />
             {q.question}
           </legend>
           {q.choices.length > 0 && (

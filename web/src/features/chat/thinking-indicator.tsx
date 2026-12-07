@@ -18,7 +18,7 @@ const TAIL_ARCS = [
 export function ThinkingIndicator({ label = 'Thinking' }: { label?: string }) {
   return (
     <div className="inline-flex items-center gap-2.5 text-foreground" role="status" aria-label={label} data-role="thinking">
-      <svg className="thinking-orbits size-6 shrink-0 overflow-visible" viewBox="-12 -12 24 24" aria-hidden="true">
+      <svg className="thinking-orbits size-6 shrink-0 overflow-visible text-primary" viewBox="-12 -12 24 24" aria-hidden="true">
         {ORBITS.map((orbit) => (
           <g key={orbit.cls} className={orbit.cls} transform={`rotate(${orbit.angle}) scale(1, 0.38)`}>
             <g className="orbit-rot">

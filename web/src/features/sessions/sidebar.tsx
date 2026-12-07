@@ -180,7 +180,7 @@ function SessionLink({ session, onNavigate }: { session: SessionRow; onNavigate?
       {(waiting || running) && (
         <span
           aria-label={waiting ? 'Needs your input' : 'Working'}
-          className={cn('absolute top-1/2 left-2.5 size-1.5 -translate-y-1/2 rounded-full', waiting ? 'bg-amber-400' : 'animate-pulse bg-sky-400')}
+          className={cn('absolute top-1/2 left-2.5 size-1.5 -translate-y-1/2 rounded-full', waiting ? 'bg-amber-400' : 'animate-pulse bg-primary')}
         />
       )}
       {session.title}
