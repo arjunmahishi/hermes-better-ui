@@ -233,6 +233,10 @@ func TestBrowserChat(t *testing.T) {
 		chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].some(e => e.textContent.includes(`+jsString(mockhermes.Reply(prompt))+`) && e.textContent.includes("2 steps"))`),
 		chromedp.WaitVisible(`[data-role="user"]`),
 		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
+		// Expanding the trace renders markdown reasoning and a compact tool row (no raw JSON in summary).
+		chromedp.Click(`[data-role="assistant"] details > summary`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-role="assistant"] details [data-streamdown="strong"]')?.textContent === "Considering the request"`),
+		chromedp.Poll[chromedp.Void](`(() => { const s = document.querySelector('[data-role="assistant"] details details > summary')?.textContent ?? ""; return s.includes("terminal") && s.includes("echo mock") && !s.includes("{") })()`),
 	); err != nil {
 		t.Fatal(err)
 	}

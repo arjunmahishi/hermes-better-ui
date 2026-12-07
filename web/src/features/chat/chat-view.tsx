@@ -18,6 +18,7 @@ import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
 import { PromptCard } from './prompts'
 import { useChat, type ChatMessage, type Prompt } from './store'
+import { ThinkingIndicator } from './thinking-indicator'
 import { UserMessage } from './user-message'
 
 const NO_MESSAGES: ChatMessage[] = []
@@ -73,6 +74,15 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
                   </Message>
                 </MessageScrollerItem>
               ))}
+              {chat?.pending && !messages.some((m) => m.streaming) && (
+                <MessageScrollerItem key="pending">
+                  <Message align="start">
+                    <MessageContent>
+                      <ThinkingIndicator />
+                    </MessageContent>
+                  </Message>
+                </MessageScrollerItem>
+              )}
               {sessionId &&
                 prompts.map((p) => (
                   <MessageScrollerItem key={p.requestId}>

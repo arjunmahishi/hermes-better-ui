@@ -24,6 +24,8 @@ export type Chat = {
   title: string
   messages: ChatMessage[]
   running: boolean
+  // True between send() appending the user message and Hermes acknowledging with message.start.
+  pending?: boolean
   generation: number
   contextPercent?: number
   model: string
@@ -197,6 +199,7 @@ export const useChat = create<ChatState>((set, get) => {
       case 'message.start':
         patch(id, (c) => ({
           running: true,
+          pending: false,
           // Re-attaching mid-turn already left a streaming reply in place.
           messages: c.messages.some((m) => m.streaming) ? c.messages : [...c.messages, emptyAssistant(e.admission_id ?? crypto.randomUUID())],
         }))
@@ -230,7 +233,7 @@ export const useChat = create<ChatState>((set, get) => {
           streaming: false,
           stopped: p.status === 'interrupted',
         }))
-        patch(id, () => ({ running: false }))
+        patch(id, () => ({ running: false, pending: false }))
         break
       case 'session.info':
         if (typeof p.running === 'boolean') patch(id, () => ({ running: p.running as boolean }))
@@ -331,10 +334,10 @@ export const useChat = create<ChatState>((set, get) => {
       set({ error: null })
       const tooBig = files.find((f) => f.size > MAX_ATTACHMENT_BYTES)
       if (tooBig) return set({ error: `${tooBig.name} is over ${MAX_ATTACHMENT_BYTES >> 20} MB` })
+      let chatId: string | null = sessionId
       try {
-        let id = sessionId
         // Sessions are created on the first message, so a fresh page never leaves empty ones behind.
-        if (!id) {
+        if (!chatId) {
           const snap = await gateway.request<Snapshot>('session.create', {
             request_id: crypto.randomUUID(),
             source: 'gui',
@@ -342,14 +345,14 @@ export const useChat = create<ChatState>((set, get) => {
             ...defaultModel(),
           })
           const chat = fromSnapshot(snap)
-          id = chat.id
+          chatId = chat.id
           set((s) => ({ chats: { ...s.chats, [chat.id]: chat }, activeId: chat.id }))
           onCreated?.(chat.id)
         }
-        const chatId = id
         const runtimeId = get().chats[chatId]?.runtimeId ?? chatId
         const shown: Attachment[] = files.map((f) => ({ kind: isImage(f) ? 'image' : 'file', name: f.name, src: isImage(f) ? URL.createObjectURL(f) : undefined }))
         patch(chatId, (c) => ({
+          pending: true,
           messages: [...c.messages, { id: crypto.randomUUID(), role: 'user', text, attachments: shown, reasoning: '', tools: [], streaming: false }],
         }))
         // Uploads go to the Hermes machine first: images are queued for the turn by path, other
@@ -381,6 +384,7 @@ export const useChat = create<ChatState>((set, get) => {
           ...(images.length ? { attachments: images } : {}),
         })
       } catch (err) {
+        if (chatId) patch(chatId, () => ({ pending: false }))
         set({ error: (err as Error).message })
       }
     },

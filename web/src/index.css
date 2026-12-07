@@ -134,3 +134,73 @@
     @apply font-sans;
     }
 }
+
+.thinking-orbits .orbit-tail {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.thinking-orbits .orbit-1 .orbit-rot   { animation: thinking-cw    2.3s linear infinite; }
+.thinking-orbits .orbit-1 .orbit-unrot { animation: thinking-ccw   2.3s linear infinite; }
+.thinking-orbits .orbit-1 .orbit-depth { animation: thinking-depth 2.3s linear infinite; }
+
+.thinking-orbits .orbit-2 .orbit-rot   { animation: thinking-cw    3.1s linear -1.1s infinite; }
+.thinking-orbits .orbit-2 .orbit-unrot { animation: thinking-ccw   3.1s linear -1.1s infinite; }
+.thinking-orbits .orbit-2 .orbit-depth { animation: thinking-depth 3.1s linear -1.1s infinite; }
+
+.thinking-orbits .orbit-3 .orbit-rot   { animation: thinking-cw    3.9s linear -2.4s infinite; }
+.thinking-orbits .orbit-3 .orbit-unrot { animation: thinking-ccw   3.9s linear -2.4s infinite; }
+.thinking-orbits .orbit-3 .orbit-depth { animation: thinking-depth 3.9s linear -2.4s infinite; }
+
+.thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 38%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 62%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinking-sheen 2.4s ease-in-out infinite;
+}
+
+@keyframes thinking-cw {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes thinking-ccw {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(-360deg); }
+}
+
+@keyframes thinking-depth {
+  0%, 100% { transform: scale(0.96); opacity: 0.8; }
+  25%      { transform: scale(1.18); opacity: 1; }
+  50%      { transform: scale(0.96); opacity: 0.8; }
+  75%      { transform: scale(0.72); opacity: 0.44; }
+}
+
+@keyframes thinking-sheen {
+  0%   { background-position: 115% 0; }
+  100% { background-position: -115% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-orbits .orbit-rot,
+  .thinking-orbits .orbit-unrot,
+  .thinking-orbits .orbit-depth {
+    animation: none;
+  }
+  .thinking-shimmer {
+    animation: none;
+    background: none;
+    color: var(--muted-foreground);
+  }
+}

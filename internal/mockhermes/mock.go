@@ -26,6 +26,7 @@ import (
 type Options struct {
 	Home  string        // directory for gateway.sock; must exist
 	Delay time.Duration // pause between streamed frames
+	Seed  bool          // preload a demo session with markdown reasoning and varied tool calls
 }
 
 // Mock is a running fake gateway.
@@ -106,6 +107,9 @@ func Start(opts Options) (*Mock, error) {
 	m.sessions["discord-1"] = &session{id: "discord-1", title: "From Discord", source: "discord",
 		started: now - 60, lastActive: now - 60, replayEpoch: randomID(), subs: map[*conn]bool{},
 		messages: []map[string]any{{"role": "user", "content": "hi from discord"}}}
+	if opts.Seed {
+		m.seedDemo(now)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/ws", m.serveSocket)
 	mux.HandleFunc("GET /api/profiles", m.withTicket(func(w http.ResponseWriter, r *http.Request) {
@@ -539,12 +543,16 @@ func contextUsage(used int) map[string]any {
 // runTurn streams one scripted turn with the frame sequence a real gateway sends.
 func (m *Mock) runTurn(s *session, admission, prompt string) {
 	reply := Reply(prompt)
-	reasoning := "Considering the request."
+	reasoning := "**Considering the request**\nChecking the workspace with `terminal` before replying."
 	toolID := "call_" + randomID()
 	result, isErr := `{"output": "mock\n", "exit_code": 0}`, false
 	m.emit(s, admission, "session.info", map[string]any{"running": true, "execution_generation": s.generation})
 	m.emit(s, admission, "message.start", map[string]any{})
 	m.emit(s, admission, "session.usage", map[string]any{"usage": contextUsage(s.contextUsed + 100)})
+	if m.opts.Delay > 10*time.Millisecond {
+		// Pause briefly in dev mode so the loading indicator is visible before text streams.
+		time.Sleep(15 * m.opts.Delay)
+	}
 	for _, w := range strings.SplitAfter(reasoning, " ") {
 		m.emit(s, admission, "reasoning.delta", map[string]any{"text": w})
 	}
@@ -666,6 +674,44 @@ func (m *Mock) interrupt(p map[string]any) (any, *rpcError) {
 }
 
 func (m *Mock) stoppedLocked(s *session) bool { return s.stop == nil || m.stopped(s) }
+
+// seedDemo preloads a GUI session with markdown reasoning and varied tool calls for local dev.
+func (m *Mock) seedDemo(now float64) {
+	m.sessions["seed-trace-demo"] = &session{
+		id:          "seed-trace-demo",
+		title:       "Trace & reasoning demo",
+		source:      "gui",
+		started:     now - 300,
+		lastActive:  now - 120,
+		contextUsed: 340,
+		model:       "mock/model",
+		provider:    "mock",
+		reasoning:   "medium",
+		replayEpoch: randomID(),
+		subs:        map[*conn]bool{},
+		messages: []map[string]any{
+			{"role": "user", "content": "Inspect the gateway reconnect logic and patch the retry delay."},
+			{
+				"role":      "assistant",
+				"content":   "",
+				"reasoning": "**Investigating reconnect backoff**\nI'll inspect `web/src/lib/gateway.ts`, search for retry timers, and verify the tests pass after patching:\n\n- Check `read_file` on the socket client\n- Confirm no other files duplicate the backoff constant\n- Run `pnpm build` to verify types",
+				"tool_calls": []map[string]any{
+					{"id": "seed-1", "type": "function", "function": map[string]any{"name": "read_file", "arguments": `{"path":"web/src/lib/gateway.ts","offset":1,"limit":120}`}},
+					{"id": "seed-2", "type": "function", "function": map[string]any{"name": "search_files", "arguments": `{"pattern":"reconnectDelay","path":"web/src","limit":50}`}},
+					{"id": "seed-3", "type": "function", "function": map[string]any{"name": "web_search", "arguments": `{"query":"websocket exponential backoff jitter","limit":3}`}},
+					{"id": "seed-4", "type": "function", "function": map[string]any{"name": "patch", "arguments": `{"path":"web/src/lib/gateway.ts","old_string":"const DELAY = 500\n// old block","new_string":"const DELAY = 1000\n// new block"}`}},
+					{"id": "seed-5", "type": "function", "function": map[string]any{"name": "terminal", "arguments": `{"command":"cd web && pnpm build","timeout":60}`}},
+				},
+			},
+			{"role": "tool", "tool_call_id": "seed-1", "tool_name": "read_file", "content": "export class GatewayClient {\n  private delay = 500\n}"},
+			{"role": "tool", "tool_call_id": "seed-2", "tool_name": "search_files", "content": "web/src/lib/gateway.ts:42: private reconnectDelay = 500"},
+			{"role": "tool", "tool_call_id": "seed-3", "tool_name": "web_search", "content": "1. Exponential Backoff and Jitter — AWS Architecture Blog"},
+			{"role": "tool", "tool_call_id": "seed-4", "tool_name": "patch", "content": "Patched web/src/lib/gateway.ts (+1/-1)"},
+			{"role": "tool", "tool_call_id": "seed-5", "tool_name": "terminal", "content": "✓ built in 1.12s"},
+			{"role": "assistant", "content": "Updated the reconnect delay in `web/src/lib/gateway.ts` and verified `pnpm build` passes."},
+		},
+	}
+}
 
 // Hermes keeps a bounded ring of each session's events for replay.
 const replayRing = 512

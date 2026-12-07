@@ -15,6 +15,7 @@ import (
 func main() {
 	home := flag.String("home", ".mockhermes", "directory for the control socket (use as HERMES_HOME)")
 	delay := flag.Duration("delay", 40*time.Millisecond, "pause between streamed frames")
+	seed := flag.Bool("seed", true, "preload a demo session with markdown reasoning and tool calls")
 	flag.Parse()
 
 	abs, err := filepath.Abs(*home)
@@ -25,7 +26,7 @@ func main() {
 		slog.Error("preparing home", "err", err)
 		os.Exit(1)
 	}
-	m, err := mockhermes.Start(mockhermes.Options{Home: abs, Delay: *delay})
+	m, err := mockhermes.Start(mockhermes.Options{Home: abs, Delay: *delay, Seed: *seed})
 	if err != nil {
 		slog.Error("starting mock", "err", err)
 		os.Exit(1)
