@@ -322,6 +322,10 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 		return m.listProjects(p)
 	case "projects.create":
 		return m.createProject(p)
+	case "projects.update":
+		return m.updateProject(p)
+	case "projects.archive":
+		return m.archiveProject(p)
 	}
 	return nil, &rpcError{Code: -32601, Message: "unknown method: " + method, Data: map[string]any{"reason": "unknown_method"}}
 }
@@ -641,6 +645,11 @@ func (m *Mock) createProject(p map[string]any) (any, *rpcError) {
 			path, _ = f[0].(string)
 		}
 	}
+	// Hermes expands ~ to the gateway user's home.
+	if rest, ok := strings.CutPrefix(path, "~"); ok {
+		path = "/home/mock" + rest
+	}
+	path = strings.TrimSuffix(path, "/")
 	if name == "" || !strings.HasPrefix(path, "/") {
 		return nil, invalidParams("name", "primary_path")
 	}
@@ -656,6 +665,50 @@ func (m *Mock) createProject(p map[string]any) (any, *rpcError) {
 	m.mu.Unlock()
 	m.broadcast("projects.changed", map[string]any{})
 	return map[string]any{"project": pr.info()}, nil
+}
+
+func (m *Mock) findProject(id string) *project {
+	for _, pr := range m.projects {
+		if pr.ID == id {
+			return pr
+		}
+	}
+	return nil
+}
+
+func (m *Mock) updateProject(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "id", "name", "description", "icon", "color", "board_slug"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	pr := m.findProject(str(p, "id"))
+	if pr == nil {
+		m.mu.Unlock()
+		return nil, &rpcError{Code: 5062, Message: "no such project"}
+	}
+	if name := strings.TrimSpace(str(p, "name")); name != "" {
+		pr.Name = name
+	}
+	info := pr.info()
+	m.mu.Unlock()
+	m.broadcast("projects.changed", map[string]any{})
+	return map[string]any{"project": info}, nil
+}
+
+func (m *Mock) archiveProject(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "id", "restore"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	pr := m.findProject(str(p, "id"))
+	if pr == nil {
+		m.mu.Unlock()
+		return nil, &rpcError{Code: 5062, Message: "no such project"}
+	}
+	pr.Archived = p["restore"] != true
+	m.mu.Unlock()
+	m.broadcast("projects.changed", map[string]any{})
+	return m.listProjects(map[string]any{})
 }
 
 func (m *Mock) emit(s *session, admission, typ string, payload map[string]any) {

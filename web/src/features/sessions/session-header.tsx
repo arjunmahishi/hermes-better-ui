@@ -1,10 +1,19 @@
-import { ArchiveIcon, EllipsisIcon, PanelLeftIcon, PencilIcon, Trash2Icon } from 'lucide-react'
+import { ArchiveIcon, EllipsisIcon, FolderInputIcon, PanelLeftIcon, PencilIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { useLocation } from 'wouter'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { useChat } from '@/features/chat/store'
 
 import { useSessions } from './store'
@@ -79,15 +88,20 @@ function RenameInput({ sessionId, initial, onDone }: { sessionId: string; initia
 function SessionMenu({ sessionId, onRename }: { sessionId: string; onRename: () => void }) {
   const archive = useSessions((s) => s.archive)
   const remove = useSessions((s) => s.remove)
+  const move = useSessions((s) => s.move)
+  const currentProject = useSessions((s) => s.sessions.find((r) => r.id === sessionId)?.projectId)
+  const allProjects = useSessions((s) => s.projects)
+  // Hermes has no folder for the Inbox, so a session can only move into a project.
+  const targets = allProjects.filter((p) => !p.isInbox && p.id !== currentProject)
   const [, navigate] = useLocation()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, leave = true) => {
     setError(null)
     try {
       await action()
-      navigate('/')
+      if (leave) navigate('/')
     } catch (err) {
       setError((err as Error).message)
     }
@@ -104,6 +118,20 @@ function SessionMenu({ sessionId, onRename }: { sessionId: string; onRename: () 
           <DropdownMenuItem onClick={onRename}>
             <PencilIcon /> Rename
           </DropdownMenuItem>
+          {targets.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <FolderInputIcon /> Move to
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-44">
+                {targets.map((p) => (
+                  <DropdownMenuItem key={p.id} onClick={() => void run(() => move(sessionId, p.id), false)}>
+                    {p.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           <DropdownMenuItem onClick={() => void run(() => archive(sessionId))}>
             <ArchiveIcon /> Archive
           </DropdownMenuItem>

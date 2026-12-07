@@ -34,6 +34,11 @@ type SessionsState = {
   rename: (id: string, title: string) => Promise<void>
   archive: (id: string) => Promise<void>
   remove: (id: string) => Promise<void>
+  // Moves a session into a project's folder; its next turn runs there.
+  move: (id: string, projectId: string) => Promise<void>
+  createProject: (name: string, folder: string) => Promise<string>
+  renameProject: (id: string, name: string) => Promise<void>
+  archiveProject: (id: string) => Promise<void>
 }
 
 // session.mutate is fenced on the session's revision (and, for anything but metadata, its execution
@@ -124,6 +129,26 @@ export const useSessions = create<SessionsState>((set, get) => {
     remove: async (id) => {
       await mutateSession(id, 'delete', {})
       drop(id)
+    },
+    move: async (id, projectId) => {
+      const path = get().projects.find((p) => p.id === projectId)?.path
+      if (!path) throw new Error('That project has no folder')
+      await mutateSession(id, 'workspace', { cwd: path })
+      set({ sessions: get().sessions.map((s) => (s.id === id ? { ...s, projectId } : s)) })
+    },
+    createProject: async (name, folder) => {
+      const res = await gateway.request<{ project?: { id: string } | null }>('projects.create', { name, primary_path: folder })
+      if (!res.project) throw new Error('Hermes did not create the project')
+      await refresh()
+      return res.project.id
+    },
+    renameProject: async (id, name) => {
+      await gateway.request('projects.update', { id, name })
+      await refresh()
+    },
+    archiveProject: async (id) => {
+      await gateway.request('projects.archive', { id })
+      await refresh()
     },
   }
 })

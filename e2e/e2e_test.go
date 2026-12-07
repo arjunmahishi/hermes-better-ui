@@ -224,6 +224,19 @@ func TestBrowserChat(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+
+	// A chat started in a new project is created in its folder, so Hermes files it under the project.
+	const projectPrompt = "a project question"
+	if err := chromedp.Do(ctx,
+		chromedp.Click(`//button[contains(., "New project")]`),
+		chromedp.SendKeys(`//label[contains(., "Name")]//input`, "Website"),
+		chromedp.SendKeys(`//label[contains(., "Folder")]//input`, "~/code/website\n"),
+		chromedp.Poll[chromedp.Void](`location.pathname.startsWith("/p/")`),
+		chromedp.SendKeys(`textarea[aria-label="Message"]`, projectPrompt+"\n"),
+		chromedp.Poll[chromedp.Void](`document.querySelector('section[aria-label="Website"] [data-session-id]')?.textContent === `+jsString(mockhermes.Title(projectPrompt))),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The page loads while Hermes is down; a message sent then is delivered once Hermes is up.
@@ -248,6 +261,8 @@ func browserChat(t *testing.T, url string, afterSend func()) context.Context {
 	const prompt = "hello from the browser"
 	composer := `textarea[aria-label="Message"]`
 	if err := chromedp.Do(ctx,
+		// Wide enough for the desktop layout, where the sidebar is always shown.
+		chromedp.EmulateViewport(1280, 800),
 		chromedp.Navigate(url),
 		chromedp.WaitEnabled(composer),
 		chromedp.SendKeys(composer, prompt+"\n"),
