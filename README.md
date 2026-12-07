@@ -19,6 +19,16 @@ control (e.g. Cloudflare Zero Trust) in front of it.
 - Images and files: attach, paste or drop them; they show in the transcript.
 - Reconnects on its own, catching up on what it missed mid-reply. Works on a phone.
 
+## Architecture
+
+### App architecture
+
+![App architecture](docs/architecture.png)
+
+### My home deployment
+
+![My home deployment](docs/deployment.png)
+
 ## Run
 
 ```sh
