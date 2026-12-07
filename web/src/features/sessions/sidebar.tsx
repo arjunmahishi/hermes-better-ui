@@ -4,6 +4,7 @@ import { Link, useLocation, useRoute } from 'wouter'
 
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useChat } from '@/features/chat/store'
 import { cn } from '@/lib/utils'
 
 import { ProjectDialog } from './project-dialog'
@@ -135,6 +136,8 @@ function ProjectMenu({ project }: { project: Project }) {
 
 function SessionLink({ session, onNavigate }: { session: SessionRow; onNavigate?: () => void }) {
   const [active] = useRoute(`/s/${session.id}`)
+  const waiting = useChat((s) => (s.chats[session.id]?.prompts.length ?? 0) > 0)
+  const running = useChat((s) => s.chats[session.id]?.running ?? false)
   return (
     <Link
       href={`/s/${session.id}`}
@@ -142,10 +145,17 @@ function SessionLink({ session, onNavigate }: { session: SessionRow; onNavigate?
       aria-current={active ? 'page' : undefined}
       data-session-id={session.id}
       className={cn(
-        'block truncate rounded-md py-1.5 pr-2 pl-6 text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+        'relative block truncate rounded-md py-1.5 pr-2 pl-6 text-sm text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
         active && 'bg-sidebar-accent text-sidebar-accent-foreground',
       )}
     >
+      {/* Amber: Hermes is waiting on an answer. Pulsing: a turn is running. */}
+      {(waiting || running) && (
+        <span
+          aria-label={waiting ? 'Needs your input' : 'Working'}
+          className={cn('absolute top-1/2 left-2.5 size-1.5 -translate-y-1/2 rounded-full', waiting ? 'bg-amber-400' : 'animate-pulse bg-sky-400')}
+        />
+      )}
       {session.title}
     </Link>
   )

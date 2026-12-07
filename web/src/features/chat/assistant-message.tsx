@@ -42,6 +42,7 @@ export function AssistantMessage({ message }: { message: ChatMessage }) {
           </Streamdown>
         </Suspense>
       )}
+      {message.stopped && <p className="text-xs text-muted-foreground">Stopped</p>}
     </div>
   )
 }

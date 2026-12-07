@@ -237,6 +237,33 @@ func TestBrowserChat(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+
+	// Hermes' approvals and clarifying questions are answered inline, and Stop interrupts a turn.
+	lastReply := func(want string) chromedp.Action[chromedp.Void] {
+		return chromedp.Poll[chromedp.Void](`[...document.querySelectorAll('[data-role="assistant"]')].at(-1)?.textContent.includes(` + jsString(want) + `)`)
+	}
+	// Clicks the element at xpath once it exists. The cards slide in while the chat scrolls, so a
+	// pointer click at a computed position can land beside them.
+	press := func(xpath string) chromedp.Action[chromedp.Void] {
+		return chromedp.Poll[chromedp.Void](`(() => { const el = document.evaluate(` + jsString(xpath) + `, document, null, 9, null).singleNodeValue; el?.click(); return Boolean(el) })()`)
+	}
+	composer := `textarea[aria-label="Message"]`
+	if err := chromedp.Do(ctx,
+		lastReply(mockhermes.Reply(projectPrompt)),
+		chromedp.SendKeys(composer, "please "+mockhermes.WordApprove+" this\n"),
+		press(`//*[@aria-label="Approval needed"]//button[.="Deny"]`),
+		lastReply("Approval: deny"),
+		chromedp.SendKeys(composer, "now "+mockhermes.WordClarify+"\n"),
+		press(`//*[@aria-label="Hermes has a question"]//button[.="blue"]`),
+		press(`//*[@aria-label="Hermes has a question"]//button[.="Answer"]`),
+		lastReply("You picked: blue"),
+		chromedp.SendKeys(composer, "be "+mockhermes.WordSlow+"\n"),
+		press(`//button[.="Stop"]`),
+		lastReply("Stopped"),
+		chromedp.WaitVisible(`//button[.="Send"]`),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The page loads while Hermes is down; a message sent then is delivered once Hermes is up.

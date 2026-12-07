@@ -16,6 +16,8 @@ export type ChatMessage = {
   reasoning: string
   tools: ToolCall[]
   streaming: boolean
+  // The turn was interrupted before Hermes finished it.
+  stopped?: boolean
 }
 
 type TranscriptRow = {

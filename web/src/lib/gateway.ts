@@ -13,6 +13,9 @@ export type GatewayEvent = {
 
 export type ConnectionState = 'connecting' | 'open' | 'closed'
 
+// A server→client request (approval, clarify, …): Hermes waits for the matching response.
+export type ServerRequest = { id: string; method: string; params: Record<string, unknown> }
+
 export class RpcError extends Error {
   readonly code: number
   readonly data: unknown
@@ -34,6 +37,7 @@ export class Gateway {
   private nextId = 0
   private pending = new Map<string, Pending>()
   private eventHandlers = new Set<(e: GatewayEvent) => void>()
+  private requestHandlers = new Map<string, (r: ServerRequest) => void>()
   private stateHandlers = new Set<(s: ConnectionState) => void>()
   private attempts = 0
   private stopped = false
@@ -52,6 +56,8 @@ export class Gateway {
     this.ws = ws
     ws.onopen = () => {
       this.attempts = 0
+      // Without this, Hermes sends no server→client requests and an approval waits out its timeout.
+      ws.send(JSON.stringify({ jsonrpc: '2.0', id: `t${++this.nextId}`, method: 'client.capabilities', params: { server_requests: true } }))
       this.setState('open')
     }
     ws.onmessage = (msg) => this.receive(String(msg.data))
@@ -110,6 +116,26 @@ export class Gateway {
     return () => this.eventHandlers.delete(handler)
   }
 
+  // Handles server→client requests for method. Hermes may send others; those are refused at once.
+  onRequest(method: string, handler: (r: ServerRequest) => void): void {
+    this.requestHandlers.set(method, handler)
+  }
+
+  // Delivers a request as if Hermes had just sent it (a resume's open_requests re-deliver them).
+  deliver(r: ServerRequest): void {
+    const handler = this.requestHandlers.get(r.method)
+    if (handler) handler(r)
+    else this.respondError(r.id, -32601, `${r.method} is not supported by this client`)
+  }
+
+  respond(id: string, result: Record<string, unknown>): void {
+    this.ws?.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  }
+
+  respondError(id: string, code: number, message: string): void {
+    this.ws?.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }))
+  }
+
   onState(handler: (s: ConnectionState) => void): () => void {
     this.stateHandlers.add(handler)
     return () => this.stateHandlers.delete(handler)
@@ -128,6 +154,10 @@ export class Gateway {
       return
     }
     if (frame.id === undefined) return
+    if (frame.method) {
+      this.deliver({ id: String(frame.id), method: frame.method, params: (frame.params ?? {}) as Record<string, unknown> })
+      return
+    }
     const p = this.pending.get(frame.id)
     if (!p) return
     this.pending.delete(frame.id)

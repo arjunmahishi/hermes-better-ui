@@ -1,10 +1,17 @@
 import { create } from 'zustand'
 
-import { gateway, type ConnectionState, type GatewayEvent } from '@/lib/gateway'
+import { gateway, type ConnectionState, type GatewayEvent, type ServerRequest } from '@/lib/gateway'
 
 import { fromTranscript, type ChatMessage } from './transcript'
 
 export type { ChatMessage, ToolCall } from './transcript'
+
+export type ClarifyQuestion = { qid: string; question: string; choices: string[]; multiSelect: boolean }
+
+// A question Hermes is blocked on; requestId is the server request to answer.
+export type Prompt =
+  | { kind: 'approval'; requestId: string; approvalId: string; command: string; description: string; choices: string[] }
+  | { kind: 'clarify'; requestId: string; questions: ClarifyQuestion[] }
 
 export type Chat = {
   // The stored session id (the one in the URL and the session list).
@@ -15,6 +22,7 @@ export type Chat = {
   messages: ChatMessage[]
   running: boolean
   generation: number
+  prompts: Prompt[]
   // False until a session.resume has filled in the transcript.
   loaded: boolean
 }
@@ -26,6 +34,7 @@ type Snapshot = {
   running: boolean
   execution_generation: number
   info?: { title?: string | null }
+  open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
 }
 
 type ChatState = {
@@ -37,6 +46,11 @@ type ChatState = {
   open: (id: string | null) => void
   // onCreated runs as soon as a new session exists, before the prompt is submitted.
   send: (opts: { sessionId: string | null; text: string; cwd?: string | null; onCreated?: (id: string) => void }) => Promise<void>
+  stop: (id: string) => Promise<void>
+  // choice is one of the approval's choices (once, session, always, deny).
+  approve: (id: string, requestId: string, choice: string) => void
+  // answers maps question id to the answer; null skips the whole prompt.
+  answer: (id: string, requestId: string, answers: Record<string, string> | null) => void
 }
 
 const emptyAssistant = (id: string): ChatMessage => ({ id, role: 'assistant', text: '', reasoning: '', tools: [], streaming: true })
@@ -52,8 +66,32 @@ function fromSnapshot(snap: Snapshot, fallbackTitle = ''): Chat {
     messages,
     running: snap.running,
     generation: snap.execution_generation,
+    prompts: [],
     loaded: true,
   }
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+
+function toPrompt(r: ServerRequest): Prompt | null {
+  const p = r.params
+  if (r.method === 'approval') {
+    return {
+      kind: 'approval',
+      requestId: r.id,
+      approvalId: String(p.request_id ?? ''),
+      command: String(p.command ?? ''),
+      description: String(p.description ?? ''),
+      choices: strings(p.choices).length ? strings(p.choices) : ['once', 'deny'],
+    }
+  }
+  const questions = (Array.isArray(p.questions) ? p.questions : []).map((q: Record<string, unknown>) => ({
+    qid: String(q.qid),
+    question: String(q.question ?? ''),
+    choices: strings(q.choices),
+    multiSelect: q.multi_select === true,
+  }))
+  return questions.length ? { kind: 'clarify', requestId: r.id, questions } : null
 }
 
 export const useChat = create<ChatState>((set, get) => {
@@ -77,6 +115,8 @@ export const useChat = create<ChatState>((set, get) => {
     try {
       const snap = await gateway.request<Snapshot>('session.resume', { session_id: id })
       set((s) => ({ chats: { ...s.chats, [id]: { ...fromSnapshot(snap, s.chats[id]?.title), id } } }))
+      // Questions still waiting from before (another tab, a dropped socket) come back here.
+      for (const r of snap.open_requests ?? []) gateway.deliver({ ...r, params: { session_id: snap.session_id, ...r.params } })
     } catch (err) {
       set({ error: (err as Error).message })
     }
@@ -124,6 +164,7 @@ export const useChat = create<ChatState>((set, get) => {
           text: typeof p.text === 'string' ? p.text : m.text,
           reasoning: typeof p.reasoning === 'string' ? p.reasoning : m.reasoning,
           streaming: false,
+          stopped: p.status === 'interrupted',
         }))
         patch(id, () => ({ running: false }))
         break
@@ -133,11 +174,37 @@ export const useChat = create<ChatState>((set, get) => {
       case 'session.title':
         if (typeof p.title === 'string') patch(id, () => ({ title: p.title as string }))
         break
+      case 'approval.cancelled': {
+        const dropped = strings(p.request_ids)
+        patch(id, (c) => ({ prompts: c.prompts.filter((q) => q.kind !== 'approval' || !dropped.includes(q.approvalId)) }))
+        break
+      }
       case 'error':
         set({ error: String(p.message ?? 'Hermes reported an error') })
         break
     }
   }
+
+  const onPromptRequest = (r: ServerRequest) => {
+    const chat = Object.values(get().chats).find((c) => c.runtimeId === r.params.session_id)
+    const prompt = toPrompt(r)
+    // A question for a chat this page doesn't show is refused, so Hermes asks elsewhere or moves on.
+    if (!chat || !prompt) return gateway.respondError(r.id, 4404, 'This window is not showing the session.')
+    patch(chat.id, (c) => ({ prompts: [...c.prompts.filter((q) => q.requestId !== r.id), prompt] }))
+  }
+  gateway.onRequest('approval', onPromptRequest)
+  gateway.onRequest('clarify', onPromptRequest)
+
+  // Hermes withdrew a request (timeout, answered elsewhere); request.cancel carries no session id.
+  gateway.onEvent((e) => {
+    if (e.type !== 'request.cancel') return
+    const rid = String(e.payload?.id ?? '')
+    set((s) => ({
+      chats: Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, { ...c, prompts: c.prompts.filter((q) => q.requestId !== rid) }])),
+    }))
+  })
+
+  const settle = (id: string, requestId: string) => patch(id, (c) => ({ prompts: c.prompts.filter((q) => q.requestId !== requestId) }))
 
   gateway.onEvent(onEvent)
   gateway.onState((connection) => {
@@ -159,6 +226,27 @@ export const useChat = create<ChatState>((set, get) => {
       set({ activeId: id, error: null })
       // A chat already loaded stays current through its events.
       if (id && !get().chats[id]?.loaded) void resume(id)
+    },
+
+    stop: async (id) => {
+      const chat = get().chats[id]
+      if (!chat) return
+      try {
+        await gateway.request('session.interrupt', { session_id: chat.runtimeId, execution_generation: chat.generation })
+      } catch (err) {
+        set({ error: (err as Error).message })
+      }
+    },
+
+    approve: (id, requestId, choice) => {
+      gateway.respond(requestId, { choice })
+      settle(id, requestId)
+    },
+
+    answer: (id, requestId, answers) => {
+      // An empty result is Hermes' "skipped": the agent carries on without answers.
+      gateway.respond(requestId, answers ? { answers, outcome: 'submitted' } : {})
+      settle(id, requestId)
     },
 
     send: async ({ sessionId, text, cwd, onCreated }) => {

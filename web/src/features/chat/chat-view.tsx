@@ -15,9 +15,11 @@ import {
 
 import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
-import { useChat, type ChatMessage } from './store'
+import { PromptCard } from './prompts'
+import { useChat, type ChatMessage, type Prompt } from './store'
 
 const NO_MESSAGES: ChatMessage[] = []
+const NO_PROMPTS: Prompt[] = []
 
 // sessionId null is a new chat; its first message creates the session (in cwd, if set).
 export function ChatView({ sessionId, cwd }: { sessionId: string | null; cwd?: string | null }) {
@@ -34,12 +36,16 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
   const error = useChat((s) => s.error)
   const open = useChat((s) => s.open)
   const send = useChat((s) => s.send)
+  const stop = useChat((s) => s.stop)
+  const approve = useChat((s) => s.approve)
+  const answer = useChat((s) => s.answer)
   const [, navigate] = useLocation()
   const { scrollToEnd } = useMessageScroller()
 
   useEffect(() => open(sessionId), [open, sessionId])
 
   const messages = chat?.messages ?? NO_MESSAGES
+  const prompts = chat?.prompts ?? NO_PROMPTS
   const loading = sessionId !== null && !chat?.loaded
 
   return (
@@ -65,6 +71,12 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
                   </Message>
                 </MessageScrollerItem>
               ))}
+              {sessionId &&
+                prompts.map((p) => (
+                  <MessageScrollerItem key={p.requestId}>
+                    <PromptCard prompt={p} onApprove={(rid, c) => approve(sessionId, rid, c)} onAnswer={(rid, a) => answer(sessionId, rid, a)} />
+                  </MessageScrollerItem>
+                ))}
             </MessageScrollerContent>
           </MessageScrollerViewport>
           <MessageScrollerButton />
@@ -74,7 +86,8 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
         {error && <p className="text-sm text-destructive">{error}</p>}
         {connection !== 'open' && <p className="text-xs text-muted-foreground">Connecting to Hermes…</p>}
         <Composer
-          disabled={Boolean(chat?.running)}
+          running={Boolean(chat?.running)}
+          onStop={() => sessionId && void stop(sessionId)}
           onSend={(text) => {
             // Sending while scrolled up jumps back to the conversation's end.
             scrollToEnd()

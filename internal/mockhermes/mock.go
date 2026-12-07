@@ -68,6 +68,7 @@ type session struct {
 	revision    int
 	running     bool
 	replayEpoch string
+	stop        chan struct{} // closed by session.interrupt during a turn
 	model       string
 	reasoning   string
 	subs        map[*conn]bool
@@ -211,6 +212,10 @@ func (m *Mock) withTicket(h http.HandlerFunc) http.HandlerFunc {
 type conn struct {
 	ws *websocket.Conn
 	mu sync.Mutex // serializes writes
+
+	// Set by client.capabilities: only such clients are sent server→client requests.
+	answers bool
+	pending map[string]chan map[string]any // server request id → its response
 }
 
 func (c *conn) send(v any) {
@@ -238,7 +243,7 @@ func (m *Mock) serveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(64 << 20)
-	c := &conn{ws: ws}
+	c := &conn{ws: ws, pending: map[string]chan map[string]any{}}
 	m.mu.Lock()
 	m.conns[c] = true
 	m.mu.Unlock()
@@ -255,8 +260,26 @@ func (m *Mock) serveSocket(w http.ResponseWriter, r *http.Request) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params map[string]any  `json:"params"`
+			Result map[string]any  `json:"result"`
+			Error  any             `json:"error"`
 		}
 		if json.Unmarshal(b, &req) != nil {
+			continue
+		}
+		if req.Method == "" {
+			// A response to one of our server→client requests; an error answers nil.
+			var id string
+			json.Unmarshal(req.ID, &id)
+			m.mu.Lock()
+			ch := c.pending[id]
+			delete(c.pending, id)
+			m.mu.Unlock()
+			if ch != nil {
+				if req.Error != nil {
+					req.Result = nil
+				}
+				ch <- req.Result
+			}
 			continue
 		}
 		result, rpcErr := m.dispatch(c, req.Method, req.Params)
@@ -306,6 +329,13 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 	switch method {
 	case "ping":
 		return map[string]any{"pong": true}, nil
+	case "client.capabilities":
+		m.mu.Lock()
+		c.answers = p["server_requests"] == true
+		m.mu.Unlock()
+		return map[string]any{"server_requests": []string{"approval", "clarify"}, "canonical_clarify_batch": true}, nil
+	case "session.interrupt":
+		return m.interrupt(p)
 	case "session.create":
 		return m.create(c, p)
 	case "session.resume":
@@ -412,6 +442,7 @@ func (m *Mock) submit(p map[string]any) (any, *rpcError) {
 	}
 	s.running = true
 	s.generation++
+	s.stop = make(chan struct{})
 	admission := randomID()
 	s.messages = append(s.messages, map[string]any{"role": "user", "content": text})
 	s.lastActive = float64(time.Now().UnixNano()) / 1e9
@@ -441,11 +472,20 @@ func Title(prompt string) string {
 // Reply is the mock's scripted answer to a prompt.
 func Reply(prompt string) string { return "You said: " + prompt }
 
+// Prompts containing these words script the turn: an approval, a clarifying question, or a slow
+// reply (to be stopped).
+const (
+	WordApprove = "approve"
+	WordClarify = "clarify"
+	WordSlow    = "slow"
+)
+
 // runTurn streams one scripted turn with the frame sequence a real gateway sends.
 func (m *Mock) runTurn(s *session, admission, prompt string) {
 	reply := Reply(prompt)
 	reasoning := "Considering the request."
 	toolID := "call_" + randomID()
+	result, isErr := `{"output": "mock\n", "exit_code": 0}`, false
 	m.emit(s, admission, "session.info", map[string]any{"running": true, "execution_generation": s.generation})
 	m.emit(s, admission, "message.start", map[string]any{})
 	for _, w := range strings.SplitAfter(reasoning, " ") {
@@ -453,9 +493,39 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 	}
 	args := map[string]any{"command": "echo mock"}
 	m.emit(s, admission, "tool.start", map[string]any{"tool_id": toolID, "tool_call_id": toolID, "name": "terminal", "tool_name": "terminal", "context": "echo mock", "args": args})
-	m.emit(s, admission, "tool.complete", map[string]any{"tool_id": toolID, "tool_call_id": toolID, "name": "terminal", "tool_name": "terminal", "args": args, "is_error": false, "result": `{"output": "mock\n", "exit_code": 0}`})
+	switch {
+	case strings.Contains(prompt, WordApprove):
+		res := m.ask(s, "approval", map[string]any{"session_id": s.id, "request_id": randomID(), "command": "rm -rf build",
+			"description": "delete the build folder", "choices": []string{"once", "session", "always", "deny"}})
+		choice, _ := res["choice"].(string)
+		if choice == "" || choice == "deny" {
+			choice, result, isErr = "deny", "BLOCKED: denied by the user", true
+		}
+		reply = "Approval: " + choice
+	case strings.Contains(prompt, WordClarify):
+		res := m.ask(s, "clarify", map[string]any{"session_id": s.id, "questions": []map[string]any{
+			{"qid": "color", "question": "Which color?", "choices": []string{"red", "blue"}, "multi_select": false}}})
+		answers, _ := res["answers"].(map[string]any)
+		picked, _ := answers["color"].(string)
+		reply = "You picked: " + picked
+		if picked == "" {
+			reply = "No answer"
+		}
+	}
+	m.emit(s, admission, "tool.complete", map[string]any{"tool_id": toolID, "tool_call_id": toolID, "name": "terminal", "tool_name": "terminal", "args": args, "is_error": isErr, "result": result})
 	m.emit(s, admission, "message.delta", map[string]any{"text": nil}) // segment boundary
+	pause := time.Duration(0)
+	if strings.Contains(prompt, WordSlow) {
+		reply, pause = strings.Repeat("and on ", 100)+reply, 100*time.Millisecond
+	}
+	streamed, status := "", "complete"
 	for _, w := range strings.SplitAfter(reply, " ") {
+		if m.stopped(s) {
+			status = "interrupted"
+			break
+		}
+		time.Sleep(pause)
+		streamed += w
 		m.emit(s, admission, "message.delta", map[string]any{"text": w})
 	}
 	m.mu.Lock()
@@ -465,16 +535,78 @@ func (m *Mock) runTurn(s *session, admission, prompt string) {
 		map[string]any{"role": "assistant", "content": "", "reasoning": reasoning, "tool_calls": []map[string]any{
 			{"id": toolID, "type": "function", "function": map[string]any{"name": "terminal", "arguments": `{"command":"echo mock"}`}},
 		}},
-		map[string]any{"role": "tool", "content": `{"output": "mock\n", "exit_code": 0}`, "tool_call_id": toolID, "tool_name": "terminal"},
-		map[string]any{"role": "assistant", "content": reply},
+		map[string]any{"role": "tool", "content": result, "tool_call_id": toolID, "tool_name": "terminal"},
+		map[string]any{"role": "assistant", "content": streamed},
 	)
 	m.mu.Unlock()
 	m.emit(s, admission, "message.complete", map[string]any{
-		"text": reply, "content": reply, "admission_id": admission, "outcome": "completed",
-		"status": "complete", "reasoning": reasoning,
+		"text": streamed, "content": streamed, "admission_id": admission, "outcome": "completed",
+		"status": status, "reasoning": reasoning,
 	})
 	m.emit(s, admission, "session.info", map[string]any{"running": false, "execution_generation": s.generation})
 }
+
+func (m *Mock) stopped(s *session) bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// ask sends a server→client request to the session's answering clients and waits for the first
+// response (nil when nobody can answer, on an error answer, or when the turn is interrupted).
+func (m *Mock) ask(s *session, method string, params map[string]any) map[string]any {
+	id := "sr-" + randomID()
+	ch := make(chan map[string]any, 1)
+	m.mu.Lock()
+	var targets []*conn
+	for c := range s.subs {
+		if c.answers {
+			c.pending[id] = ch
+			targets = append(targets, c)
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return nil
+	}
+	for _, c := range targets {
+		c.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	}
+	select {
+	case res := <-ch:
+		return res
+	case <-s.stop:
+		for _, c := range targets {
+			c.send(event("request.cancel", "", map[string]any{"id": id, "method": method, "reason": "interrupted"}, nil))
+		}
+		return nil
+	}
+}
+
+func (m *Mock) interrupt(p map[string]any) (any, *rpcError) {
+	if err := allowed(p, "profile", "session_id", "execution_generation"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[str(p, "session_id")]
+	if !ok {
+		return nil, &rpcError{Code: 4004, Message: "not_found", Data: map[string]any{"reason": "not_found"}}
+	}
+	if gen, _ := p["execution_generation"].(float64); int(gen) != s.generation {
+		return nil, refusal("stale_generation")
+	}
+	if s.running && !m.stoppedLocked(s) {
+		close(s.stop)
+	}
+	return map[string]any{"ref": map[string]any{"profile_id": m.opts.Home, "session_id": s.id}, "instance_id": m.instanceID,
+		"authority_epoch": 1, "revision": s.revision, "execution_generation": s.generation, "execution_state": "idle"}, nil
+}
+
+func (m *Mock) stoppedLocked(s *session) bool { return s.stop == nil || m.stopped(s) }
 
 func refusal(reason string) *rpcError {
 	return &rpcError{Code: 4001, Message: reason, Data: map[string]any{"reason": reason}}

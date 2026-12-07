@@ -1,14 +1,21 @@
-import { ArrowUpIcon } from 'lucide-react'
+import { ArrowUpIcon, SquareIcon } from 'lucide-react'
 import { useState, type KeyboardEvent } from 'react'
 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 
-export function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: string) => void }) {
+type Props = {
+  // While Hermes is replying, typing is allowed but sending is not; Stop interrupts the turn.
+  running: boolean
+  onSend: (text: string) => void
+  onStop: () => void
+}
+
+export function Composer({ running, onSend, onStop }: Props) {
   const [text, setText] = useState('')
 
   const submit = () => {
     const t = text.trim()
-    if (!t || disabled) return
+    if (!t || running) return
     onSend(t)
     setText('')
   }
@@ -38,10 +45,17 @@ export function Composer({ disabled, onSend }: { disabled: boolean; onSend: (tex
           onKeyDown={onKeyDown}
         />
         <InputGroupAddon align="block-end" className="p-2">
-          <InputGroupButton type="submit" variant="default" size="icon-sm" className="ml-auto" disabled={disabled || !text.trim()}>
-            <ArrowUpIcon />
-            <span className="sr-only">Send</span>
-          </InputGroupButton>
+          {running ? (
+            <InputGroupButton type="button" variant="secondary" size="icon-sm" className="ml-auto" onClick={onStop}>
+              <SquareIcon className="fill-current" />
+              <span className="sr-only">Stop</span>
+            </InputGroupButton>
+          ) : (
+            <InputGroupButton type="submit" variant="default" size="icon-sm" className="ml-auto" disabled={!text.trim()}>
+              <ArrowUpIcon />
+              <span className="sr-only">Send</span>
+            </InputGroupButton>
+          )}
         </InputGroupAddon>
       </InputGroup>
     </form>
