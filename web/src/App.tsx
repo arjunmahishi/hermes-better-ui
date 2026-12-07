@@ -5,7 +5,6 @@ import { ChatView } from '@/features/chat/chat-view'
 import { Palette } from '@/features/palette/palette'
 import { SessionHeader } from '@/features/sessions/session-header'
 import { Sidebar } from '@/features/sessions/sidebar'
-import { useSessions } from '@/features/sessions/store'
 import { cn } from '@/lib/utils'
 
 export default function App() {
@@ -41,7 +40,7 @@ export default function App() {
       <main className="flex min-w-0 flex-1 flex-col">
         <Switch>
           <Route path="/s/:id">{() => <SessionPage onToggleSidebar={toggle} onOpenPalette={openPalette} />}</Route>
-          <Route path="/p/:project">{() => <ProjectPage onToggleSidebar={toggle} onOpenPalette={openPalette} />}</Route>
+          <Route path="/c/:category">{() => <CategoryPage onToggleSidebar={toggle} onOpenPalette={openPalette} />}</Route>
           <Route>
             <SessionHeader sessionId={null} onToggleSidebar={toggle} onOpenPalette={openPalette} />
             <ChatView key="new" sessionId={null} />
@@ -65,14 +64,13 @@ function SessionPage(props: PageProps) {
   )
 }
 
-// A new chat in a project: its session is created in the project's folder.
-function ProjectPage(props: PageProps) {
-  const { project } = useParams<{ project: string }>()
-  const path = useSessions((s) => s.projects.find((p) => p.id === project)?.path)
+// A new chat in a category: once created, the session is filed into that category.
+function CategoryPage(props: PageProps) {
+  const { category } = useParams<{ category: string }>()
   return (
     <>
-      <SessionHeader sessionId={null} projectId={project} {...props} />
-      <ChatView key={`p:${project}`} sessionId={null} cwd={path} />
+      <SessionHeader sessionId={null} categoryId={category} {...props} />
+      <ChatView key={`c:${category}`} sessionId={null} categoryId={category} />
     </>
   )
 }

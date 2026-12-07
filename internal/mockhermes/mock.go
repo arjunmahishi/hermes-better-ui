@@ -102,11 +102,11 @@ func Start(opts Options) (*Mock, error) {
 		conns:      map[*conn]bool{},
 		files:      map[string]string{},
 	}
-	// A messaging session, which the UI must leave out of its lists.
+	// A session from another Hermes source, shown alongside web sessions in the UI.
 	now := float64(time.Now().Unix())
-	m.sessions["discord-1"] = &session{id: "discord-1", title: "From Discord", source: "discord",
+	m.sessions["cli-1"] = &session{id: "cli-1", title: "From CLI", source: "cli",
 		started: now - 60, lastActive: now - 60, replayEpoch: randomID(), subs: map[*conn]bool{},
-		messages: []map[string]any{{"role": "user", "content": "hi from discord"}}}
+		messages: []map[string]any{{"role": "user", "content": "hi from cli"}}}
 	if opts.Seed {
 		m.seedDemo(now)
 	}

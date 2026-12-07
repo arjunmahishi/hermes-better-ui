@@ -18,7 +18,7 @@ import { useLocation, useRoute } from 'wouter'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useChat } from '@/features/chat/store'
-import { ProjectDialog } from '@/features/sessions/project-dialog'
+import { CategoryDialog } from '@/features/sessions/category-dialog'
 import { useSessions } from '@/features/sessions/store'
 import { gateway } from '@/lib/gateway'
 import { defaultModel, setDefaultModel, type ModelChoice } from '@/lib/prefs'
@@ -54,8 +54,8 @@ async function loadModels() {
 export const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
 export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [creatingProject, setCreatingProject] = useState(false)
-  const createProject = useSessions((s) => s.createProject)
+  const [creatingCategory, setCreatingCategory] = useState(false)
+  const createCategory = useSessions((s) => s.createCategory)
   const [, navigate] = useLocation()
   return (
     <>
@@ -69,29 +69,29 @@ export function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (
           {open && (
             <PaletteBody
               close={() => onOpenChange(false)}
-              newProject={() => {
+              newCategory={() => {
                 onOpenChange(false)
-                setCreatingProject(true)
+                setCreatingCategory(true)
               }}
             />
           )}
         </DialogContent>
       </Dialog>
-      <ProjectDialog
-        open={creatingProject}
-        onOpenChange={setCreatingProject}
+      <CategoryDialog
+        open={creatingCategory}
+        onOpenChange={setCreatingCategory}
         mode="create"
-        onSubmit={async (name, folder) => {
-          const id = await createProject(name, folder)
-          setCreatingProject(false)
-          navigate(`/p/${id}`)
+        onSubmit={async (name) => {
+          const id = await createCategory(name)
+          setCreatingCategory(false)
+          navigate(`/c/${id}`)
         }}
       />
     </>
   )
 }
 
-function PaletteBody({ close, newProject }: { close: () => void; newProject: () => void }) {
+function PaletteBody({ close, newCategory }: { close: () => void; newCategory: () => void }) {
   const [, params] = useRoute<{ id: string }>('/s/:id')
   const sessionId = params?.id ?? null
   const [, navigate] = useLocation()
@@ -100,12 +100,12 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
   const [error, setError] = useState<string | null>(null)
 
   const sessions = useSessions((s) => s.sessions)
-  const projects = useSessions((s) => s.projects)
+  const categories = useSessions((s) => s.categories)
   const { rename, archive, remove, move } = useSessions.getState()
   const chat = useChat((s) => (sessionId ? s.chats[sessionId] : undefined))
   const { stop, setModel, setReasoning } = useChat.getState()
   const row = sessions.find((s) => s.id === sessionId)
-  const moveTargets = projects.filter((p) => !p.isInbox && p.id !== row?.projectId)
+  const moveTargets = categories.filter((c) => c.id !== row?.categoryId)
 
   const go = (p: Page) => {
     setPage(p)
@@ -160,7 +160,7 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
     model: 'Search models…',
     'confirm-model': 'Confirm…',
     reasoning: 'Reasoning effort…',
-    move: 'Move to project…',
+    move: 'Move to category…',
     delete: 'Delete this chat?',
     rename: '',
   }[page.name]
@@ -187,7 +187,7 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
                 </CommandItem>
                 {moveTargets.length > 0 && (
                   <CommandItem onSelect={() => go({ name: 'move' })}>
-                    <FolderInputIcon /> Move to project…
+                    <FolderInputIcon /> Move to category…
                   </CommandItem>
                 )}
                 <CommandItem onSelect={() => run(() => archive(sessionId), () => navigate('/'))}>
@@ -207,21 +207,21 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
               <CommandItem onSelect={() => goTo('/')}>
                 <MessageSquarePlusIcon /> New chat
               </CommandItem>
-              <CommandItem onSelect={newProject}>
-                <FolderPlusIcon /> New project…
+              <CommandItem onSelect={newCategory}>
+                <FolderPlusIcon /> New category…
               </CommandItem>
               <CommandItem onSelect={() => go({ name: 'model', forDefault: true })}>
                 <StarIcon /> Default model for new chats…
                 {defaultModel() && <CommandShortcut className="truncate tracking-normal">{defaultModel()!.model}</CommandShortcut>}
               </CommandItem>
             </CommandGroup>
-            {projects.some((p) => !p.isInbox) && (
-              <CommandGroup heading="Projects">
-                {projects
-                  .filter((p) => !p.isInbox)
-                  .map((p) => (
-                    <CommandItem key={p.id} value={`project ${p.name} ${p.id}`} onSelect={() => goTo(`/p/${p.id}`)}>
-                      <FolderIcon /> New chat in {p.name}
+            {categories.some((c) => !c.isInbox) && (
+              <CommandGroup heading="Categories">
+                {categories
+                  .filter((c) => !c.isInbox)
+                  .map((c) => (
+                    <CommandItem key={c.id} value={`category ${c.name} ${c.id}`} onSelect={() => goTo(`/c/${c.id}`)}>
+                      <FolderIcon /> New chat in {c.name}
                     </CommandItem>
                   ))}
               </CommandGroup>
@@ -230,8 +230,8 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
               {sessions.map((s) => (
                 <CommandItem key={s.id} value={`${s.title} ${s.id}`} onSelect={() => goTo(`/s/${s.id}`)}>
                   <MessageSquareIcon /> <span className="flex-1 truncate">{s.title}</span>
-                  {s.projectId !== projects.find((p) => p.isInbox)?.id && (
-                    <CommandShortcut className="tracking-normal">{projects.find((p) => p.id === s.projectId)?.name}</CommandShortcut>
+                  {s.categoryId !== categories.find((c) => c.isInbox)?.id && (
+                    <CommandShortcut className="tracking-normal">{categories.find((c) => c.id === s.categoryId)?.name}</CommandShortcut>
                   )}
                 </CommandItem>
               ))}
@@ -259,10 +259,10 @@ function PaletteBody({ close, newProject }: { close: () => void; newProject: () 
         )}
 
         {page.name === 'move' && sessionId && (
-          <CommandGroup heading="Move to project">
-            {moveTargets.map((p) => (
-              <CommandItem key={p.id} value={`${p.name} ${p.id}`} onSelect={() => run(() => move(sessionId, p.id))}>
-                <FolderIcon /> {p.name}
+          <CommandGroup heading="Move to category">
+            {moveTargets.map((c) => (
+              <CommandItem key={c.id} value={`${c.name} ${c.id}`} onSelect={() => run(() => move(sessionId, c.id))}>
+                <FolderIcon /> {c.name}
               </CommandItem>
             ))}
           </CommandGroup>

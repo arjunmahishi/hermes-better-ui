@@ -20,11 +20,11 @@ import { modKey } from '@/features/palette/palette'
 
 import { useSessions } from './store'
 
-type Props = { sessionId: string | null; projectId?: string; onToggleSidebar: () => void; onOpenPalette: () => void }
+type Props = { sessionId: string | null; categoryId?: string; onToggleSidebar: () => void; onOpenPalette: () => void }
 
-export function SessionHeader({ sessionId, projectId, onToggleSidebar, onOpenPalette }: Props) {
+export function SessionHeader({ sessionId, categoryId, onToggleSidebar, onOpenPalette }: Props) {
   const row = useSessions((s) => s.sessions.find((r) => r.id === sessionId))
-  const project = useSessions((s) => s.projects.find((p) => p.id === (row?.projectId ?? projectId)))
+  const category = useSessions((s) => s.categories.find((c) => c.id === (row?.categoryId ?? categoryId)))
   const chatTitle = useChat((s) => (sessionId ? s.chats[sessionId]?.title : undefined))
   const model = useChat((s) => (sessionId ? s.chats[sessionId]?.model : undefined))
   const contextPercent = useChat((s) => (sessionId ? s.chats[sessionId]?.contextPercent : undefined))
@@ -37,7 +37,7 @@ export function SessionHeader({ sessionId, projectId, onToggleSidebar, onOpenPal
         <PanelLeftIcon />
       </Button>
       <div className="flex min-w-0 flex-1 items-baseline gap-2">
-        {project && !project.isInbox && <span className="shrink-0 text-xs text-muted-foreground">{project.name} /</span>}
+        {category && !category.isInbox && <span className="shrink-0 text-xs text-muted-foreground">{category.name} /</span>}
         {renaming && sessionId ? (
           <RenameInput sessionId={sessionId} initial={title} onDone={() => setRenaming(false)} />
         ) : (
@@ -116,10 +116,9 @@ function SessionMenu({ sessionId, onRename }: { sessionId: string; onRename: () 
   const archive = useSessions((s) => s.archive)
   const remove = useSessions((s) => s.remove)
   const move = useSessions((s) => s.move)
-  const currentProject = useSessions((s) => s.sessions.find((r) => r.id === sessionId)?.projectId)
-  const allProjects = useSessions((s) => s.projects)
-  // Hermes has no folder for the Inbox, so a session can only move into a project.
-  const targets = allProjects.filter((p) => !p.isInbox && p.id !== currentProject)
+  const currentCategory = useSessions((s) => s.sessions.find((r) => r.id === sessionId)?.categoryId)
+  const allCategories = useSessions((s) => s.categories)
+  const targets = allCategories.filter((c) => c.id !== currentCategory)
   const [, navigate] = useLocation()
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState<string | null>(null)

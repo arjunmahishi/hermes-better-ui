@@ -1,4 +1,4 @@
-import { ArchiveIcon, ChevronRightIcon, EllipsisIcon, FolderPlusIcon, MessageSquarePlusIcon, PencilIcon, PlusIcon } from 'lucide-react'
+import { ChevronRightIcon, EllipsisIcon, FolderPlusIcon, MessageSquarePlusIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useRoute } from 'wouter'
 
@@ -7,15 +7,15 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useChat } from '@/features/chat/store'
 import { cn } from '@/lib/utils'
 
-import { ProjectDialog } from './project-dialog'
-import { useSessions, type Project, type SessionRow } from './store'
+import { CategoryDialog } from './category-dialog'
+import { useSessions, type Category, type SessionRow } from './store'
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
-  const projects = useSessions((s) => s.projects)
+  const categories = useSessions((s) => s.categories)
   const sessions = useSessions((s) => s.sessions)
   const loaded = useSessions((s) => s.loaded)
   const error = useSessions((s) => s.error)
-  const createProject = useSessions((s) => s.createProject)
+  const createCategory = useSessions((s) => s.createCategory)
   const [creating, setCreating] = useState(false)
   const [, navigate] = useLocation()
 
@@ -30,36 +30,36 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {!loaded && !error && <p className="px-2 py-1 text-xs text-muted-foreground">Loading…</p>}
         {error && <p className="px-2 py-1 text-xs text-destructive">{error}</p>}
-        {projects.map((p) => (
-          <ProjectSection key={p.id} project={p} sessions={sessions.filter((s) => s.projectId === p.id)} onNavigate={onNavigate} />
+        {categories.map((c) => (
+          <CategorySection key={c.id} category={c} sessions={sessions.filter((s) => s.categoryId === c.id)} onNavigate={onNavigate} />
         ))}
       </div>
       <div className="border-t border-sidebar-border p-2">
         <Button variant="ghost" size="sm" className="w-full justify-start text-sidebar-foreground/80" onClick={() => setCreating(true)}>
-          <FolderPlusIcon /> New project
+          <FolderPlusIcon /> New category
         </Button>
       </div>
-      <ProjectDialog
+      <CategoryDialog
         open={creating}
         onOpenChange={setCreating}
         mode="create"
-        onSubmit={async (name, folder) => {
-          const id = await createProject(name, folder)
+        onSubmit={async (name) => {
+          const id = await createCategory(name)
           setCreating(false)
           onNavigate?.()
-          navigate(`/p/${id}`)
+          navigate(`/c/${id}`)
         }}
       />
     </nav>
   )
 }
 
-function ProjectSection({ project, sessions, onNavigate }: { project: Project; sessions: SessionRow[]; onNavigate?: () => void }) {
+function CategorySection({ category, sessions, onNavigate }: { category: Category; sessions: SessionRow[]; onNavigate?: () => void }) {
   const [collapsed, setCollapsed] = useState(false)
-  const newChatHref = project.isInbox ? '/' : `/p/${project.id}`
+  const newChatHref = category.isInbox ? '/' : `/c/${category.id}`
   return (
-    <section className="mt-3 first:mt-1" aria-label={project.name}>
-      <div className="group/project flex items-center gap-1 pr-1">
+    <section className="mt-3 first:mt-1" aria-label={category.name}>
+      <div className="group/category flex items-center gap-1 pr-1">
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
@@ -67,16 +67,16 @@ function ProjectSection({ project, sessions, onNavigate }: { project: Project; s
           onClick={() => setCollapsed((c) => !c)}
         >
           <ChevronRightIcon className={cn('size-3.5 shrink-0 transition-transform', !collapsed && 'rotate-90')} />
-          <span className="truncate">{project.name}</span>
+          <span className="truncate">{category.name}</span>
         </button>
-        {!project.isInbox && <ProjectMenu project={project} />}
+        {!category.isInbox && <CategoryMenu category={category} />}
         <Button
           variant="ghost"
           size="icon-xs"
           className="text-muted-foreground"
           nativeButton={false}
           render={<Link href={newChatHref} onClick={onNavigate} />}
-          aria-label={`New chat in ${project.name}`}
+          aria-label={`New chat in ${category.name}`}
         >
           <PlusIcon />
         </Button>
@@ -95,38 +95,35 @@ function ProjectSection({ project, sessions, onNavigate }: { project: Project; s
   )
 }
 
-function ProjectMenu({ project }: { project: Project }) {
-  const renameProject = useSessions((s) => s.renameProject)
-  const archiveProject = useSessions((s) => s.archiveProject)
+function CategoryMenu({ category }: { category: Category }) {
+  const renameCategory = useSessions((s) => s.renameCategory)
+  const deleteCategory = useSessions((s) => s.deleteCategory)
   const refreshError = (err: unknown) => useSessions.setState({ error: (err as Error).message })
   const [renaming, setRenaming] = useState(false)
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100" aria-label={`${project.name} actions`} />}
+          render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover/category:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100" aria-label={`${category.name} actions`} />}
         >
           <EllipsisIcon />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
-          <div className="truncate px-2 py-1 font-mono text-xs text-muted-foreground" title={project.path ?? ''}>
-            {project.path}
-          </div>
+        <DropdownMenuContent align="end" className="w-40">
           <DropdownMenuItem onClick={() => setRenaming(true)}>
             <PencilIcon /> Rename
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => archiveProject(project.id).catch(refreshError)}>
-            <ArchiveIcon /> Archive
+          <DropdownMenuItem variant="destructive" onClick={() => deleteCategory(category.id).catch(refreshError)}>
+            <Trash2Icon /> Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ProjectDialog
+      <CategoryDialog
         open={renaming}
         onOpenChange={setRenaming}
         mode="rename"
-        initialName={project.name}
+        initialName={category.name}
         onSubmit={async (name) => {
-          await renameProject(project.id, name)
+          await renameCategory(category.id, name)
           setRenaming(false)
         }}
       />

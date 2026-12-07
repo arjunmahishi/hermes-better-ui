@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/message-scroller'
 
 import { modKey } from '@/features/palette/palette'
+import { useSessions } from '@/features/sessions/store'
 
 import { AssistantMessage } from './assistant-message'
 import { Composer } from './composer'
@@ -24,17 +25,19 @@ import { UserMessage } from './user-message'
 const NO_MESSAGES: ChatMessage[] = []
 const NO_PROMPTS: Prompt[] = []
 
-// sessionId null is a new chat; its first message creates the session (in cwd, if set).
-export function ChatView({ sessionId, cwd }: { sessionId: string | null; cwd?: string | null }) {
+// sessionId null is a new chat; its first message creates the session (filed into categoryId, if set).
+export function ChatView({ sessionId, categoryId }: { sessionId: string | null; categoryId?: string | null }) {
   return (
     <MessageScrollerProvider autoScroll>
-      <ChatLayout sessionId={sessionId} cwd={cwd} />
+      <ChatLayout sessionId={sessionId} categoryId={categoryId} />
     </MessageScrollerProvider>
   )
 }
 
-function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string | null }) {
+function ChatLayout({ sessionId, categoryId }: { sessionId: string | null; categoryId?: string | null }) {
   const chat = useChat((s) => (sessionId ? s.chats[sessionId] : undefined))
+  const categoryName = useSessions((s) => (categoryId ? s.categories.find((c) => c.id === categoryId)?.name : undefined))
+  const move = useSessions((s) => s.move)
   const connection = useChat((s) => s.connection)
   const error = useChat((s) => s.error)
   const open = useChat((s) => s.open)
@@ -62,7 +65,7 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
               {sessionId === null && messages.length === 0 && (
                 <div className="m-auto flex flex-col items-center gap-1 text-center">
                   <p className="text-lg font-medium">What should Hermes do?</p>
-                  <p className="text-sm text-muted-foreground">{cwd ? <>This chat runs in <span className="font-mono">{cwd}</span></> : <>{modKey}K finds chats and commands</>}</p>
+                  <p className="text-sm text-muted-foreground">{categoryName ? <>New chat in <span className="font-medium text-foreground">{categoryName}</span></> : <>{modKey}K finds chats and commands</>}</p>
                 </div>
               )}
               {messages.map((m) => (
@@ -103,7 +106,15 @@ function ChatLayout({ sessionId, cwd }: { sessionId: string | null; cwd?: string
           onSend={(text, files) => {
             // Sending while scrolled up jumps back to the conversation's end.
             scrollToEnd()
-            void send({ sessionId, text, files, cwd, onCreated: (id) => navigate(`/s/${id}`) })
+            void send({
+              sessionId,
+              text,
+              files,
+              onCreated: (id) => {
+                if (categoryId) void move(id, categoryId)
+                navigate(`/s/${id}`)
+              },
+            })
           }}
         />
       </div>

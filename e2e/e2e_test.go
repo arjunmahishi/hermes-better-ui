@@ -205,7 +205,7 @@ func TestBrowserChat(t *testing.T) {
 	base := strings.TrimSuffix(os.Getenv("HERMES_UI_BASE"), "/")
 	const prompt = "hello from the browser"
 
-	// The new session gets a URL and a sidebar entry under Hermes' title; Discord sessions stay out.
+	// The new session gets a URL and a sidebar entry under Hermes' title; sessions from other sources are shown too.
 	if err := chromedp.Do(ctx,
 		chromedp.Poll[chromedp.Void](`document.querySelector('nav [data-session-id]')?.textContent === `+jsString(mockhermes.Title(prompt))),
 		chromedp.WaitVisible(`[aria-label="Context window used: 20%"]`),
@@ -223,8 +223,8 @@ func TestBrowserChat(t *testing.T) {
 	if !strings.HasPrefix(path, base+"/s/local-") {
 		t.Fatalf("path after first message = %q, want %s/s/<session>", path, base)
 	}
-	if strings.Contains(sidebar, "From Discord") {
-		t.Fatalf("sidebar lists a Discord session: %q", sidebar)
+	if !strings.Contains(sidebar, "From CLI") {
+		t.Fatalf("sidebar omits non-GUI session: %q", sidebar)
 	}
 
 	// Reloading the session's URL restores its transcript from Hermes.
@@ -241,15 +241,14 @@ func TestBrowserChat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A chat started in a new project is created in its folder, so Hermes files it under the project.
-	const projectPrompt = "a project question"
+	// A chat started in a new category is filed under that category (name-only, no folder needed).
+	const categoryPrompt = "a category question"
 	if err := chromedp.Do(ctx,
-		chromedp.Click(`//button[contains(., "New project")]`),
-		chromedp.SendKeys(`//label[contains(., "Name")]//input`, "Website"),
-		chromedp.SendKeys(`//label[contains(., "Folder")]//input`, "~/code/website\n"),
-		chromedp.Poll[chromedp.Void](`location.pathname.startsWith(`+jsString(base+"/p/")+`)`),
-		chromedp.SendKeys(`textarea[aria-label="Message"]`, projectPrompt+"\n"),
-		chromedp.Poll[chromedp.Void](`document.querySelector('section[aria-label="Website"] [data-session-id]')?.textContent === `+jsString(mockhermes.Title(projectPrompt))),
+		chromedp.Click(`//button[contains(., "New category")]`),
+		chromedp.SendKeys(`//label[contains(., "Name")]//input`, "Travel\n"),
+		chromedp.Poll[chromedp.Void](`location.pathname.startsWith(`+jsString(base+"/c/")+`)`),
+		chromedp.SendKeys(`textarea[aria-label="Message"]`, categoryPrompt+"\n"),
+		chromedp.Poll[chromedp.Void](`document.querySelector('section[aria-label="Travel"] [data-session-id]')?.textContent === `+jsString(mockhermes.Title(categoryPrompt))),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +264,7 @@ func TestBrowserChat(t *testing.T) {
 	}
 	composer := `textarea[aria-label="Message"]`
 	if err := chromedp.Do(ctx,
-		lastReply(mockhermes.Reply(projectPrompt)),
+		lastReply(mockhermes.Reply(categoryPrompt)),
 		chromedp.SendKeys(composer, "please "+mockhermes.WordApprove+" this\n"),
 		press(`//*[@aria-label="Approval needed"]//button[.="Deny"]`),
 		lastReply("Approval: deny"),

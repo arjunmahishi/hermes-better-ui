@@ -43,7 +43,9 @@ func New(ctl hermes.Control, ui fs.FS, base string) (http.Handler, error) {
 		return nil, fmt.Errorf("read UI index: %w", err)
 	}
 	index = bytes.Replace(index, []byte(`<base href="/"`), []byte(`<base href="`+base+`"`), 1)
+	categories := newCategoryStore(ctl.Home)
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ui/categories", categories.serveHTTP)
 	mux.HandleFunc("/api/ws", func(w http.ResponseWriter, r *http.Request) { bridgeSocket(ctl, w, r) })
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { proxyHTTP(ctl, w, r) })
 	mux.Handle("/", spa(ui, index))
