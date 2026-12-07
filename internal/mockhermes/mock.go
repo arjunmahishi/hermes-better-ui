@@ -70,6 +70,7 @@ type session struct {
 	replayEpoch string
 	stop        chan struct{} // closed by session.interrupt during a turn
 	model       string
+	provider    string
 	reasoning   string
 	subs        map[*conn]bool
 }
@@ -336,6 +337,15 @@ func (m *Mock) dispatch(c *conn, method string, p map[string]any) (any, *rpcErro
 		return map[string]any{"server_requests": []string{"approval", "clarify"}, "canonical_clarify_batch": true}, nil
 	case "session.interrupt":
 		return m.interrupt(p)
+	case "model.options":
+		if err := allowed(p, "profile", "session_id", "explicit_only", "include_unconfigured", "refresh"); err != nil {
+			return nil, err
+		}
+		return map[string]any{"model": "mock/model", "provider": "mock", "providers": []map[string]any{
+			{"slug": "mock", "name": "Mock", "authenticated": true, "is_current": true, "models": []string{"mock/model", "mock/big-model"}},
+			{"slug": "other", "name": "Other", "authenticated": true, "models": []string{"other/fast"}},
+			{"slug": "locked", "name": "Locked", "authenticated": false, "models": []string{"locked/model"}},
+		}}, nil
 	case "session.create":
 		return m.create(c, p)
 	case "session.resume":
@@ -393,6 +403,10 @@ func (m *Mock) create(c *conn, p map[string]any) (any, *rpcError) {
 	s := &session{
 		id: "local-" + randomID(), title: str(p, "title"), cwd: str(p, "cwd"), source: "local",
 		started: now, lastActive: now, replayEpoch: randomID(), subs: map[*conn]bool{c: true},
+		model: str(p, "model"), provider: str(p, "provider"), reasoning: str(p, "reasoning"),
+	}
+	if s.model == "" {
+		s.model, s.provider = "mock/model", "mock"
 	}
 	m.sessions[s.id] = s
 	return s.snapshot(), nil
@@ -418,7 +432,7 @@ func (s *session) snapshot() map[string]any {
 		"message_count": len(s.messages), "running": s.running, "replay_epoch": s.replayEpoch,
 		"last_sequence": s.seq, "execution_generation": s.generation, "revision": s.revision,
 		"pending": []any{}, "prompts": []any{}, "open_requests": []any{},
-		"info": map[string]any{"title": s.title, "cwd": s.cwd, "model": s.model, "reasoning_effort": s.reasoning, "source": s.source},
+		"info": map[string]any{"title": s.title, "cwd": s.cwd, "model": s.model, "provider": s.provider, "reasoning_effort": s.reasoning, "source": s.source},
 	}
 }
 
@@ -664,7 +678,7 @@ func (m *Mock) mutate(p map[string]any) (any, *rpcError) {
 	case "workspace":
 		s.cwd = str(payload, "cwd")
 	case "model":
-		s.model = str(payload, "model")
+		s.model, s.provider = str(payload, "model"), str(payload, "provider")
 	case "reasoning":
 		s.reasoning = str(payload, "effort")
 	}

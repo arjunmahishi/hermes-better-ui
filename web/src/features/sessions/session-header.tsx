@@ -1,4 +1,4 @@
-import { ArchiveIcon, EllipsisIcon, FolderInputIcon, PanelLeftIcon, PencilIcon, Trash2Icon } from 'lucide-react'
+import { ArchiveIcon, EllipsisIcon, FolderInputIcon, PanelLeftIcon, PencilIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { useLocation } from 'wouter'
 
@@ -14,16 +14,19 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Kbd } from '@/components/ui/kbd'
 import { useChat } from '@/features/chat/store'
+import { modKey } from '@/features/palette/palette'
 
 import { useSessions } from './store'
 
-type Props = { sessionId: string | null; projectId?: string; onToggleSidebar: () => void }
+type Props = { sessionId: string | null; projectId?: string; onToggleSidebar: () => void; onOpenPalette: () => void }
 
-export function SessionHeader({ sessionId, projectId, onToggleSidebar }: Props) {
+export function SessionHeader({ sessionId, projectId, onToggleSidebar, onOpenPalette }: Props) {
   const row = useSessions((s) => s.sessions.find((r) => r.id === sessionId))
   const project = useSessions((s) => s.projects.find((p) => p.id === (row?.projectId ?? projectId)))
   const chatTitle = useChat((s) => (sessionId ? s.chats[sessionId]?.title : undefined))
+  const model = useChat((s) => (sessionId ? s.chats[sessionId]?.model : undefined))
   const title = sessionId ? row?.title || chatTitle || 'Untitled' : 'New chat'
   const [renaming, setRenaming] = useState(false)
 
@@ -42,6 +45,15 @@ export function SessionHeader({ sessionId, projectId, onToggleSidebar }: Props) 
           </h1>
         )}
       </div>
+      {model && (
+        <button type="button" onClick={onOpenPalette} className="hidden max-w-48 truncate text-xs text-muted-foreground hover:text-foreground sm:block" title="Switch model">
+          {model}
+        </button>
+      )}
+      <Button variant="ghost" size="sm" onClick={onOpenPalette} aria-label="Open command palette" className="text-muted-foreground">
+        <SearchIcon />
+        <Kbd className="hidden sm:inline-flex">{modKey}K</Kbd>
+      </Button>
       {sessionId && <SessionMenu sessionId={sessionId} onRename={() => setRenaming(true)} />}
     </header>
   )

@@ -21,6 +21,8 @@ type TreeNode = { id: string; label: string; path?: string | null; isNoProject?:
 type StoredRow = { id: string; title?: string | null; source?: string | null; archived?: boolean | null; last_active?: number | null; started_at?: number | null }
 type ProjectSessions = { project?: (TreeNode & { repos?: { groups?: { sessions?: StoredRow[] }[] }[] }) | null }
 type Snapshot = { revision: number; execution_generation: number }
+// A guarded model answers confirmation_required with a token to resend in payload.confirm.
+export type MutateResult = { status?: string; confirm?: string; message?: string; note?: string }
 
 // Sessions from messaging platforms belong to their own clients.
 const HIDDEN_SOURCES = new Set(['discord'])
@@ -46,7 +48,7 @@ type SessionsState = {
 export async function mutateSession(id: string, operation: string, payload: Record<string, unknown>) {
   const snap = await gateway.request<Snapshot>('session.resume', { session_id: id, omit_messages: true })
   const metadata = operation === 'rename' || operation === 'archive'
-  await gateway.request('session.mutate', {
+  return gateway.request<MutateResult>('session.mutate', {
     session_id: id,
     request_id: crypto.randomUUID(),
     expected_revision: snap.revision,

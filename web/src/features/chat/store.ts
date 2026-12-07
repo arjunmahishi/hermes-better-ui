@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 
+import { mutateSession } from '@/features/sessions/store'
 import { gateway, type ConnectionState, type GatewayEvent, type ServerRequest } from '@/lib/gateway'
+import { defaultModel } from '@/lib/prefs'
 
 import { fromTranscript, type ChatMessage } from './transcript'
 
@@ -22,6 +24,9 @@ export type Chat = {
   messages: ChatMessage[]
   running: boolean
   generation: number
+  model: string
+  provider: string
+  reasoning: string
   prompts: Prompt[]
   // False until a session.resume has filled in the transcript.
   loaded: boolean
@@ -33,7 +38,7 @@ type Snapshot = {
   messages: Parameters<typeof fromTranscript>[0]
   running: boolean
   execution_generation: number
-  info?: { title?: string | null }
+  info?: { title?: string | null; model?: string | null; provider?: string | null; reasoning_effort?: string | null }
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[] | null
 }
 
@@ -51,6 +56,9 @@ type ChatState = {
   approve: (id: string, requestId: string, choice: string) => void
   // answers maps question id to the answer; null skips the whole prompt.
   answer: (id: string, requestId: string, answers: Record<string, string> | null) => void
+  // Resolves to Hermes' confirmation message when the model needs confirming (resend with confirm).
+  setModel: (id: string, model: string, provider: string, confirm?: string) => Promise<{ confirm: string; message: string } | null>
+  setReasoning: (id: string, effort: string) => Promise<void>
 }
 
 const emptyAssistant = (id: string): ChatMessage => ({ id, role: 'assistant', text: '', reasoning: '', tools: [], streaming: true })
@@ -66,6 +74,9 @@ function fromSnapshot(snap: Snapshot, fallbackTitle = ''): Chat {
     messages,
     running: snap.running,
     generation: snap.execution_generation,
+    model: snap.info?.model ?? '',
+    provider: snap.info?.provider ?? '',
+    reasoning: snap.info?.reasoning_effort ?? '',
     prompts: [],
     loaded: true,
   }
@@ -249,6 +260,20 @@ export const useChat = create<ChatState>((set, get) => {
       settle(id, requestId)
     },
 
+    setModel: async (id, model, provider, confirm) => {
+      const res = await mutateSession(id, 'model', { model, provider, ...(confirm ? { confirm } : {}) })
+      if (res.status === 'confirmation_required' && res.confirm) {
+        return { confirm: res.confirm, message: res.message || res.note || `Switching to ${model} needs confirming.` }
+      }
+      patch(id, () => ({ model, provider }))
+      return null
+    },
+
+    setReasoning: async (id, effort) => {
+      await mutateSession(id, 'reasoning', { effort })
+      patch(id, () => ({ reasoning: effort }))
+    },
+
     send: async ({ sessionId, text, cwd, onCreated }) => {
       set({ error: null })
       try {
@@ -259,6 +284,7 @@ export const useChat = create<ChatState>((set, get) => {
             request_id: crypto.randomUUID(),
             source: 'gui',
             ...(cwd ? { cwd, cwd_explicit: true } : {}),
+            ...defaultModel(),
           })
           const chat = fromSnapshot(snap)
           id = chat.id

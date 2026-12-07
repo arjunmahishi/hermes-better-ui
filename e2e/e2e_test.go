@@ -264,6 +264,20 @@ func TestBrowserChat(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+
+	// The palette switches the chat's model, and Hermes keeps it.
+	palette := `input[aria-label="Command"]`
+	if err := chromedp.Do(ctx,
+		press(`//button[@aria-label="Open command palette"]`),
+		chromedp.SendKeys(palette, "switch model\n"),
+		chromedp.WaitVisible(`//*[@cmdk-item][contains(., "other/fast")]`),
+		chromedp.SendKeys(palette, "fast\n"),
+		chromedp.WaitVisible(`//header//button[.="other/fast"]`),
+		chromedp.Reload(),
+		chromedp.WaitVisible(`//header//button[.="other/fast"]`),
+	); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The page loads while Hermes is down; a message sent then is delivered once Hermes is up.
