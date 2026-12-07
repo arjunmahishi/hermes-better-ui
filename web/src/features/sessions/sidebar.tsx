@@ -1,5 +1,5 @@
-import { ChevronRightIcon, EllipsisIcon, FolderPlusIcon, MessageSquarePlusIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderPlusIcon, MessageSquarePlusIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useRoute } from 'wouter'
 
 import { Button } from '@/components/ui/button'
@@ -54,8 +54,20 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
+const INITIAL_VISIBLE = 5
+const PAGE_STEP = 10
+
 function CategorySection({ category, sessions, onNavigate }: { category: Category; sessions: SessionRow[]; onNavigate?: () => void }) {
   const [collapsed, setCollapsed] = useState(false)
+  const [limit, setLimit] = useState(INITIAL_VISIBLE)
+  const [, activeParams] = useRoute<{ id: string }>('/s/:id')
+  const activeIdx = activeParams?.id ? sessions.findIndex((s) => s.id === activeParams.id) : -1
+  useEffect(() => {
+    if (activeIdx >= 0) setCollapsed(false)
+  }, [activeIdx])
+  const shownCount = Math.max(limit, activeIdx + 1)
+  const visible = sessions.slice(0, shownCount)
+  const remaining = sessions.length - visible.length
   const newChatHref = category.isInbox ? '/' : `/c/${category.id}`
   return (
     <section className="mt-3 first:mt-1" aria-label={category.name}>
@@ -84,11 +96,24 @@ function CategorySection({ category, sessions, onNavigate }: { category: Categor
       {!collapsed && (
         <ul className="flex flex-col gap-px">
           {sessions.length === 0 && <li className="px-2 py-1 text-xs text-muted-foreground/70">No chats yet</li>}
-          {sessions.map((s) => (
+          {visible.map((s) => (
             <li key={s.id}>
               <SessionLink session={s} onNavigate={onNavigate} />
             </li>
           ))}
+          {remaining > 0 && (
+            <li>
+              <button
+                type="button"
+                onClick={() => setLimit((n) => Math.max(n, shownCount) + PAGE_STEP)}
+                aria-label={`Show ${remaining} more in ${category.name}`}
+                title={`Show ${remaining} more`}
+                className="flex w-full items-center justify-center rounded-md py-1 text-muted-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+              >
+                <ChevronDownIcon className="size-3.5" />
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </section>
@@ -135,8 +160,13 @@ function SessionLink({ session, onNavigate }: { session: SessionRow; onNavigate?
   const [active] = useRoute(`/s/${session.id}`)
   const waiting = useChat((s) => (s.chats[session.id]?.prompts.length ?? 0) > 0)
   const running = useChat((s) => s.chats[session.id]?.running ?? false)
+  const ref = useRef<HTMLAnchorElement>(null)
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: 'nearest' })
+  }, [active])
   return (
     <Link
+      ref={ref}
       href={`/s/${session.id}`}
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}

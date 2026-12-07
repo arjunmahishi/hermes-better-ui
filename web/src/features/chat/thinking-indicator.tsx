@@ -15,9 +15,9 @@ const TAIL_ARCS = [
   'M 9.132,-2.619 A 9.5,9.5 0 0 1 9.5,0',
 ] as const
 
-export function ThinkingIndicator() {
+export function ThinkingIndicator({ label = 'Thinking' }: { label?: string }) {
   return (
-    <div className="inline-flex items-center gap-2.5 text-foreground" role="status" aria-label="Thinking" data-role="thinking">
+    <div className="inline-flex items-center gap-2.5 text-foreground" role="status" aria-label={label} data-role="thinking">
       <svg className="thinking-orbits size-6 shrink-0 overflow-visible" viewBox="-12 -12 24 24" aria-hidden="true">
         {ORBITS.map((orbit) => (
           <g key={orbit.cls} className={orbit.cls} transform={`rotate(${orbit.angle}) scale(1, 0.38)`}>
@@ -39,7 +39,7 @@ export function ThinkingIndicator() {
           </g>
         ))}
       </svg>
-      <span className="thinking-shimmer text-xs tracking-tight">Thinking</span>
+      <span className="thinking-shimmer text-xs tracking-tight">{label}</span>
     </div>
   )
 }

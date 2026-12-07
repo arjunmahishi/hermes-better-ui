@@ -61,7 +61,11 @@ function ChatLayout({ sessionId, categoryId }: { sessionId: string | null; categ
         <MessageScroller>
           <MessageScrollerViewport>
             <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 py-4">
-              {loading && messages.length === 0 && <p className="text-sm text-muted-foreground">Loading…</p>}
+              {loading && messages.length === 0 && (
+                <div className="m-auto">
+                  <ThinkingIndicator label="Loading" />
+                </div>
+              )}
               {sessionId === null && messages.length === 0 && (
                 <div className="m-auto flex flex-col items-center gap-1 text-center">
                   <p className="text-lg font-medium">What should Hermes do?</p>
