@@ -2,32 +2,58 @@
 
 A small, fast chat UI for a [Hermes](https://github.com/NousResearch/hermes-agent) agent.
 
-It runs on the same machine as Hermes, as the same user, and needs no login: it gets one-use
-tickets from the gateway's local control socket, as Hermes Desktop does. Put your own access
-control (e.g. Cloudflare Zero Trust) in front of it.
+It runs on the same machine as Hermes, as the same user, and gets one-use tickets from the
+gateway's local control socket, as Hermes Desktop does. It has no login, so put your own access
+control in front of it.
 
-## What it does
+## Why
 
-- Chats with your Hermes agent: replies stream in, with tool calls and reasoning folded into one
-  collapsed trace per reply.
-- Sessions in a sidebar, grouped by Hermes project (Inbox for the rest); each has its own URL.
-  Rename, archive, delete and move from the header menu or the palette.
-- Projects: a chat started in one runs in the project's folder on the Hermes machine.
-- Approvals and clarifying questions are answered inline; Stop interrupts a reply.
-- ⌘K (Ctrl+K) palette: go to any chat, switch the chat's model or reasoning effort, set the default
-  model for new chats, and the session commands.
+"Better" means better for me. The Hermes Webapp is too bloated for how I use it: settings,
+cron, MCP, skills, files, git, and more. I just want to talk to my agent.
+
+- **Chat only.** Sessions, grouped into categories, and nothing else.
+- **No extra login.** I self-host Hermes on my home server, and Cloudflare Zero Trust already
+  guards it. A second Hermes login was just another hoop, so this UI has none.
+- **Keyboard first.** ⌘K reaches every chat and command, including switching models.
+- **Quiet transcripts.** Tool calls and reasoning fold into one trace per reply: open while it
+  runs, closed when it's done.
+- **Small.** One Go binary next to Hermes, and it works in any browser, including a phone,
+  with no Hermes Desktop to install.
+
+## Also
+
+- Clarifying questions are answered inline, like approvals; Stop interrupts a reply.
+- The palette also sets a chat's reasoning effort and the default model for new chats.
+- Each chat has its own URL. Rename, archive, delete and move from the header menu or the
+  palette.
 - Images and files: attach, paste or drop them; they show in the transcript.
-- Reconnects on its own, catching up on what it missed mid-reply. Works on a phone.
+- Reconnects on its own, catching up on what it missed mid-reply.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td colspan="2"><a href="docs/img/01-overview.png"><img src="docs/img/01-overview.png" alt="hermes-better-ui with a chat open"></a></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/img/02-trace.png"><img src="docs/img/02-trace.png" alt="A reply's trace"></a><br><sub>The trace: reasoning and tool calls</sub></td>
+    <td width="50%" valign="top"><a href="docs/img/03-approval.png"><img src="docs/img/03-approval.png" alt="Inline approval"></a><br><sub>Approvals answered inline while a reply runs</sub></td>
+  </tr>
+  <tr>
+    <td valign="top"><a href="docs/img/04-command-palette.png"><img src="docs/img/04-command-palette.png" alt="Command palette"></a><br><sub>⌘K palette</sub></td>
+    <td valign="top"><a href="docs/img/05-switch-model.png"><img src="docs/img/05-switch-model.png" alt="Switching model"></a><br><sub>Switching a chat's model</sub></td>
+  </tr>
+</table>
 
 ## Architecture
 
 ### App architecture
 
-![App architecture](docs/architecture.png)
+![App architecture](docs/img/architecture.png)
 
 ### My home deployment
 
-![My home deployment](docs/deployment.png)
+![My home deployment](docs/img/deployment.png)
 
 ## Run
 
